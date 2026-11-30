@@ -48,6 +48,19 @@ All AO only, Godot SSAO (Medium) on the left, XeGTAO (High) on the right, 1080p.
 
 ![Terrace tables](docs/images/ao_terrace_tables.jpg)
 
+## With lighting
+
+The final image without AO (left) and with XeGTAO (right). The scene's fog is turned off
+for both, because XeGTAO is applied after fog and would darken it too.
+
+![Terrace under the awning, no AO and XeGTAO](docs/images/lit_terrace_awning.jpg)
+
+![Plaza with the scooter, no AO and XeGTAO](docs/images/lit_plaza_scooter.jpg)
+
+![Archway, no AO and XeGTAO](docs/images/lit_archway.jpg)
+
+![Terrace tables, no AO and XeGTAO](docs/images/lit_terrace_tables.jpg)
+
 ## Install
 
 Copy `addons/xegtao/` into your project. No plugin needs enabling.
