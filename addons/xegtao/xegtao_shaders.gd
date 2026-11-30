@@ -31,6 +31,9 @@ layout(set = 0, binding = 0, std140) uniform GTAOConsts {
 	vec4 fog_params;          // x = fogEnabled (0/1), y = fogBegin, z = fogEnd, w = unused
 	vec4 accum_params;        // x = MaxScreenRadiusPx, y = accumFrame, z = accumEnabled (0/1), w = maxAccumFrames
 	vec4 full_viewport_info;  // xy = FullResSize, z = baseDepthMip (0 or 1), w = isHalfRes (0/1)
+	vec4 reproj_params;       // x = cameraStill (0/1), y = reprojection depth tolerance (relative), zw = sign of prevProj x.x / y.y
+	mat4 reproj_view;         // this frame's view space -> last frame's view space (Godot convention, -Z forward)
+	mat4 prev_proj;           // last frame's projection
 } u_consts;
 
 float XeGTAO_ScreenSpaceToViewSpaceDepth(float raw_depth) {
@@ -561,8 +564,13 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 1) uniform sampler2D u_working_depth;
 layout(set = 0, binding = 2) uniform sampler2D u_final_ao;
-layout(rgba16f, set = 0, binding = 3) uniform image2D u_history_ao;
+layout(rgba16f, set = 0, binding = 3) uniform writeonly image2D u_history_out;
+layout(set = 0, binding = 4) uniform sampler2D u_history_in;
 
+// Temporal accumulation with reprojection. History texels are (ao, viewZ, sampleCount, finalAO).
+// Each pixel's view-space position is moved into last frame's view and the history is read
+// there (bilinear, per-tap depth check), so the average carries on while the camera moves.
+// Where the depth disagrees (newly visible surfaces) the history is dropped.
 void main() {
 	ivec2 pix_coord = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 vp_size = ivec2(u_consts.viewport_info.xy + 0.5);
@@ -573,26 +581,58 @@ void main() {
 	int base_mip = int(u_consts.full_viewport_info.z + 0.5);
 	float view_z = texelFetch(u_working_depth, pix_coord, base_mip).r;
 	if (view_z > u_consts.depth_unpack.w * 1.5) {
-		imageStore(u_history_ao, pix_coord, vec4(1.0, view_z, 0.0, 1.0));
+		imageStore(u_history_out, pix_coord, vec4(1.0, view_z, 0.0, 1.0));
 		return;
 	}
 
 	float ao = clamp(texelFetch(u_final_ao, pix_coord, 0).r, 0.03, 1.0);
 	float count_out = 1.0;
 
-	if (u_consts.accum_params.z > 0.5) {
-		float accum_frame = u_consts.accum_params.y;
+	if (u_consts.accum_params.z > 0.5 && u_consts.accum_params.y > 0.5) {
 		float max_accum = max(1.0, u_consts.accum_params.w);
-		if (accum_frame >= 0.5) {
-			vec4 prev = imageLoad(u_history_ao, pix_coord);
-			float depth_tol = max(1e-3, view_z * 0.002);
-			bool depth_same = (prev.b >= 0.5) && (abs(view_z - prev.g) <= depth_tol);
-			if (depth_same) {
-				if (prev.b >= max_accum) {
-					return;
+		vec2 uv = (vec2(pix_coord) + 0.5) * u_consts.viewport_info.zw;
+		vec3 vp = XeGTAO_ComputeViewspacePosition(uv, view_z);   // +Z forward
+		vec4 pv = u_consts.reproj_view * vec4(vp.x, vp.y, -vp.z, 1.0);
+		float prev_z = -pv.z;
+		vec4 pc = u_consts.prev_proj * pv;
+		if (pc.w > 1e-6 && prev_z > 0.0) {
+			vec2 pndc = pc.xy / pc.w;
+			// Godot's projection can be y-flipped (Vulkan); follow its signs, as the depth
+			// reconstruction above assumes +x right and +y up on screen.
+			vec2 puv = vec2(0.5 + 0.5 * pndc.x * u_consts.reproj_params.z, 0.5 - 0.5 * pndc.y * u_consts.reproj_params.w);
+			vec2 f = puv * u_consts.viewport_info.xy - 0.5;
+			ivec2 c0 = ivec2(floor(f));
+			vec2 fr = f - vec2(c0);
+			float tol = max(1e-3, prev_z * u_consts.reproj_params.y);
+			float w_sum = 0.0;
+			float ao_sum = 0.0;
+			float count_sum = 0.0;
+			for (int j = 0; j < 4; j++) {
+				ivec2 o = ivec2(j & 1, j >> 1);
+				ivec2 c = c0 + o;
+				if (c.x < 0 || c.y < 0 || c.x >= vp_size.x || c.y >= vp_size.y) {
+					continue;
 				}
-				count_out = prev.b + 1.0;
-				ao = mix(prev.r, ao, 1.0 / count_out);
+				vec4 h = texelFetch(u_history_in, c, 0);
+				if (h.b < 0.5 || abs(h.g - prev_z) > tol) {
+					continue;
+				}
+				float w = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+				w_sum += w;
+				ao_sum += w * h.r;
+				count_sum += w * h.b;
+			}
+			if (w_sum > 1e-3) {
+				float prev_ao = ao_sum / w_sum;
+				float prev_count = count_sum / w_sum;
+				if (u_consts.reproj_params.x > 0.5 && prev_count >= max_accum - 0.01) {
+					// Converged and the camera is still: keep the result, don't add more noise.
+					ao = prev_ao;
+					count_out = prev_count;
+				} else {
+					count_out = min(prev_count + 1.0, max_accum);
+					ao = mix(prev_ao, ao, 1.0 / count_out);
+				}
 			}
 		}
 	}
@@ -603,7 +643,7 @@ void main() {
 		shaped_ao = mix(shaped_ao, 1.0, fog_f);
 	}
 
-	imageStore(u_history_ao, pix_coord, vec4(ao, view_z, count_out, shaped_ao));
+	imageStore(u_history_out, pix_coord, vec4(ao, view_z, count_out, shaped_ao));
 }
 """
 

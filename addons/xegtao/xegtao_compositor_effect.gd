@@ -17,6 +17,7 @@ extends CompositorEffect
 const XeGTAOShadersScript := preload("res://addons/xegtao/xegtao_shaders.gd")
 const DEPTH_MIP_LEVELS: int = 5
 const GROUP_SIZE: int = 8
+const UBO_BYTES: int = 320  # 12 vec4 + 2 mat4, see COMMON_HEADER
 
 @export_range(0, 3, 1) var quality_level: int = 2 # 0: Low (1x2), 1: Medium (2x2), 2: High (3x4), 3: Ultra (9x3)
 @export_range(0, 3, 1) var denoise_passes: int = 2 # 2 passes matches MSAA without TAA
@@ -33,6 +34,9 @@ const GROUP_SIZE: int = 8
 @export var interactive_max_screen_radius_px: float = 96.0
 @export var max_effect_radius: float = 32.0
 @export_range(1, 64, 1) var max_accum_frames: int = 32
+## Frames averaged while the camera moves. History is reprojected, so moving shots stay
+## clean too; fewer frames here means less lag on fast moves.
+@export_range(1, 64, 1) var motion_accum_frames: int = 8
 @export var ao_intensity: float = 1.0
 @export var multi_bounce_strength: float = 0.20
 var fog_enabled: bool = false
@@ -72,7 +76,11 @@ var _tex_depth_mips: Array[RID] = []
 var _tex_edges: RID
 var _tex_ao_a: RID
 var _tex_ao_b: RID
-var _tex_ao_history: RID
+var _tex_ao_history: RID  # the one written this frame (applied, read back)
+var _tex_ao_history_pair: Array[RID] = [RID(), RID()]
+var _history_index: int = 0
+var _history_valid: bool = false
+var _frame_index: int = 0
 var _last_ao_rid: RID
 var _accum_frame: int = 0
 var _reset_generation: int = 0
@@ -101,7 +109,7 @@ func _notification(what: int) -> void:
 				_rd.free_rid(rp as RID)
 		_raster_pipes.clear()
 		for r: RID in [
-			_tex_depth, _tex_edges, _tex_ao_a, _tex_ao_b, _tex_ao_history,
+			_tex_depth, _tex_edges, _tex_ao_a, _tex_ao_b, _tex_ao_history_pair[0], _tex_ao_history_pair[1],
 			_pipe_prefilter, _shader_prefilter,
 			_pipe_prefilter_ms, _shader_prefilter_ms,
 			_pipe_main, _shader_main,
@@ -124,7 +132,7 @@ func _cleanup_textures() -> void:
 		if mip_rid.is_valid():
 			_rd.free_rid(mip_rid)
 	_tex_depth_mips.clear()
-	for r: RID in [_tex_depth, _tex_edges, _tex_ao_a, _tex_ao_b, _tex_ao_history]:
+	for r: RID in [_tex_depth, _tex_edges, _tex_ao_a, _tex_ao_b, _tex_ao_history_pair[0], _tex_ao_history_pair[1]]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_tex_depth = RID()
@@ -132,6 +140,8 @@ func _cleanup_textures() -> void:
 	_tex_ao_a = RID()
 	_tex_ao_b = RID()
 	_tex_ao_history = RID()
+	_tex_ao_history_pair = [RID(), RID()]
+	_history_valid = false
 	_last_ao_rid = RID()
 	_tex_size = Vector2i.ZERO
 	_ao_size = Vector2i.ZERO
@@ -314,8 +324,8 @@ func _ensure_initialized() -> bool:
 	_point_sampler = _rd.sampler_create(samp)
 
 	var initial_ubo := PackedByteArray()
-	initial_ubo.resize(176)
-	_ubo = _rd.uniform_buffer_create(176, initial_ubo)
+	initial_ubo.resize(UBO_BYTES)
+	_ubo = _rd.uniform_buffer_create(UBO_BYTES, initial_ubo)
 
 	_initialized = _point_sampler.is_valid() and _ubo.is_valid()
 	if not _initialized:
@@ -388,9 +398,13 @@ func _ensure_textures(sz: Vector2i) -> bool:
 	hist_fmt.mipmaps = 1
 	hist_fmt.samples = RenderingDevice.TEXTURE_SAMPLES_1
 	hist_fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
-	_tex_ao_history = _rd.texture_create(hist_fmt, RDTextureView.new())
+	_tex_ao_history_pair = [_rd.texture_create(hist_fmt, RDTextureView.new()), _rd.texture_create(hist_fmt, RDTextureView.new())]
+	_tex_ao_history = _tex_ao_history_pair[0]
+	_history_index = 0
+	_history_valid = false
 
-	if not (_tex_edges.is_valid() and _tex_ao_a.is_valid() and _tex_ao_b.is_valid() and _tex_ao_history.is_valid()):
+	if not (_tex_edges.is_valid() and _tex_ao_a.is_valid() and _tex_ao_b.is_valid()
+			and _tex_ao_history_pair[0].is_valid() and _tex_ao_history_pair[1].is_valid()):
 		_cleanup_textures()
 		return false
 
@@ -437,7 +451,8 @@ func _quality_slices_steps() -> Vector2:
 			return Vector2(9.0, 3.0)
 
 
-func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection, has_normal: bool, is_interactive: bool, accum_frame: int, accum_enabled: bool) -> void:
+func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection, has_normal: bool, is_interactive: bool,
+		history_valid: bool, accum_enabled: bool, accum_cap: int, camera_still: bool, reproj_view: Projection, prev_proj: Projection) -> void:
 	var inv_proj: Projection = proj.inverse()
 	var is_ortho: bool = absf(proj.w.w) > 0.5
 
@@ -467,7 +482,7 @@ func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection,
 	var res_scale: float = 0.5 if is_half else 1.0
 	var max_px: float = (interactive_max_screen_radius_px if is_interactive else max_screen_radius_px) * res_scale
 	var min_px: float = min_screen_radius_px * res_scale
-	var noise_index: float = 0.0 if is_interactive else float(accum_frame % 64)
+	var noise_index: float = 0.0 if is_interactive else float(_frame_index % 64)
 
 	var f := PackedFloat32Array([
 		# viewport_info (AO resolution)
@@ -489,10 +504,15 @@ func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection,
 		# fog_params
 		1.0 if fog_enabled else 0.0, fog_begin, fog_end, 0.0,
 		# accum_params
-		maxf(0.0, max_px), float(accum_frame), 1.0 if accum_enabled else 0.0, float(maxi(1, max_accum_frames)),
+		maxf(0.0, max_px), 1.0 if history_valid else 0.0, 1.0 if accum_enabled else 0.0, float(maxi(1, accum_cap)),
 		# full_viewport_info
 		float(sz.x), float(sz.y), 1.0 if is_half else 0.0, 1.0 if is_half else 0.0,
+		# reproj_params
+		1.0 if camera_still else 0.0, 0.02, signf(prev_proj.x.x) if prev_proj.x.x != 0.0 else 1.0, signf(prev_proj.y.y) if prev_proj.y.y != 0.0 else 1.0,
 	])
+	for m: Projection in [reproj_view, prev_proj]:  # std140 mat4, column-major
+		for col: Vector4 in [m.x, m.y, m.z, m.w]:
+			f.append_array([col.x, col.y, col.z, col.w])
 	var bytes: PackedByteArray = f.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 
@@ -584,11 +604,20 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 	var cam_xf: Transform3D = rsd.get_cam_transform()
 	var cam_proj: Projection = rsd.get_cam_projection()
 	var cam_changed: bool = (not _has_prev_cam) or (not cam_xf.is_equal_approx(_prev_cam_xf)) or (not _proj_equal_approx(cam_proj, _prev_proj))
-	if is_interactive or cam_changed or gen != _applied_reset_generation or view_count > 1:
-		_accum_frame = 0
+	# The history survives camera moves (it is reprojected); only an explicit reset,
+	# interactive mode or stereo views drop it. _accum_frame counts frames since the camera
+	# last moved, for needs_more_accumulation().
+	if is_interactive or gen != _applied_reset_generation or view_count > 1 or not _has_prev_cam:
+		_history_valid = false
 		_applied_reset_generation = gen
+	if cam_changed or not _history_valid:
+		_accum_frame = 0
 	var accum_enabled: bool = (not is_interactive) and max_accum_frames > 1 and view_count == 1
-	var cur_accum_frame: int = mini(_accum_frame, maxi(1, max_accum_frames))
+	var accum_cap: int = maxi(1, max_accum_frames) if not cam_changed else clampi(motion_accum_frames, 1, maxi(1, max_accum_frames))
+	var reproj_view := Projection(_prev_cam_xf.affine_inverse() * cam_xf) if _has_prev_cam else Projection.IDENTITY
+	var prev_proj: Projection = _prev_proj if _has_prev_cam else cam_proj
+	var hist_in: RID = _tex_ao_history_pair[_history_index]
+	var hist_out: RID = _tex_ao_history_pair[1 - _history_index]
 
 	for view: int in range(view_count):
 		var color_tex: RID = rsb.get_color_layer(view, false)
@@ -609,7 +638,8 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 		var bound_normal: RID = normal_tex if use_normal else _tex_edges
 
 		var proj: Projection = rsd.get_view_projection(view) if view_count > 1 else cam_proj
-		_update_ubo(sz, _ao_size, _tex_half_res, proj, use_normal, is_interactive, cur_accum_frame, accum_enabled)
+		_update_ubo(sz, _ao_size, _tex_half_res, proj, use_normal, is_interactive,
+			_history_valid, accum_enabled, accum_cap, not cam_changed, reproj_view, prev_proj)
 
 		_rd.draw_command_begin_label("XeGTAO", Color(0.25, 0.72, 0.95, 1.0))
 
@@ -671,12 +701,13 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 
 		_last_ao_rid = src_ao
 
-		# Pass 4: Depth-validated progressive accumulation & AO shaping at AO size
+		# Pass 4: Reprojected temporal accumulation & AO shaping at AO size (history ping-pong)
 		var us_accum: RID = UniformSetCacheRD.get_cache(_shader_accum, 0, [
 			_u_uniform_buffer(0, _ubo),
 			_u_sampler_tex(1, _tex_depth),
 			_u_sampler_tex(2, src_ao),
-			_u_image(3, _tex_ao_history),
+			_u_image(3, hist_out),
+			_u_sampler_tex(4, hist_in),
 		])
 		cl = _rd.compute_list_begin()
 		_rd.compute_list_bind_compute_pipeline(cl, _pipe_accum)
@@ -691,7 +722,7 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 				_u_uniform_buffer(0, _ubo),
 				_u_image(1, color_tex),
 				_u_sampler_tex(2, _tex_depth),
-				_u_sampler_tex(3, _tex_ao_history),
+				_u_sampler_tex(3, hist_out),
 			])
 			cl = _rd.compute_list_begin()
 			_rd.compute_list_bind_compute_pipeline(cl, _pipe_apply)
@@ -706,7 +737,7 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 				var us_raster: RID = UniformSetCacheRD.get_cache(_shader_apply_raster, 0, [
 					_u_uniform_buffer(0, _ubo),
 					_u_sampler_tex(1, _tex_depth),
-					_u_sampler_tex(2, _tex_ao_history),
+					_u_sampler_tex(2, hist_out),
 				])
 				var dl: int = _rd.draw_list_begin(fb, RenderingDevice.DRAW_DEFAULT_ALL)
 				_rd.draw_list_bind_render_pipeline(dl, rpipe)
@@ -719,5 +750,9 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 	_prev_cam_xf = cam_xf
 	_prev_proj = cam_proj
 	_has_prev_cam = true
+	_tex_ao_history = _tex_ao_history_pair[1 - _history_index]
+	_history_index = 1 - _history_index
+	_history_valid = accum_enabled
+	_frame_index += 1
 	if accum_enabled and _accum_frame < max_accum_frames:
 		_accum_frame += 1

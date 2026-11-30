@@ -122,10 +122,39 @@ func apply_mode(mode_name: String, ao_only: bool = false) -> void:
 	effect.quality_level = int(mode.get("xegtao", 2))
 	effect.half_res_ao = bool(mode.get("half", false))
 	effect.max_accum_frames = int(mode.get("accum", 32))
-	effect.debug_ao_only = false
+	effect.debug_ao_only = ao_only and mode.has("xegtao")
 	root.debug_draw = Viewport.DEBUG_DRAW_SSAO if (ao_only and mode.has("ssao")) else Viewport.DEBUG_DRAW_DISABLED
+	_neutral_post(ao_only and mode.has("xegtao"))
 	effect.reset_accumulation()
 	force_native_resolution()
+
+
+var _saved_post: Dictionary = {}
+
+
+## XeGTAO's AO-only view is drawn before tonemapping, exposure and glow, which would grey
+## it out. Godot's SSAO debug view skips them. To show both on the same 0..1 scale, the
+## post-processing is made neutral while XeGTAO's AO is shown, and restored afterwards.
+func _neutral_post(on: bool) -> void:
+	if on and _saved_post.is_empty():
+		_saved_post = {
+			"tonemap_mode": env.tonemap_mode, "tonemap_exposure": env.tonemap_exposure,
+			"tonemap_white": env.tonemap_white, "glow_enabled": env.glow_enabled,
+			"adjustment_enabled": env.adjustment_enabled, "attributes": camera.attributes,
+		}
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		env.tonemap_exposure = 1.0
+		env.tonemap_white = 1.0
+		env.glow_enabled = false
+		env.adjustment_enabled = false
+		camera.attributes = CameraAttributesPractical.new()  # no auto exposure, multiplier 1
+	elif not on and not _saved_post.is_empty():
+		for key: String in _saved_post:
+			if key == "attributes":
+				camera.attributes = _saved_post[key]
+			else:
+				env.set(key, _saved_post[key])
+		_saved_post.clear()
 
 
 func place_camera(pos: Vector3, look_at: Vector3, fov: float = 60.0) -> void:

@@ -1,9 +1,16 @@
 extends SceneTree
 
-## Flies the camera along a path with one AO mode, for Godot's Movie Maker mode, so every
-## mode renders exactly the same frames. Render each mode, then put them side by side.
+## Flies the camera along a path with one AO mode. Render each mode, then put them side by side.
 ##
-##   godot --path . --write-movie <out_dir>/frame.png --fixed-fps 60 --resolution 1920x1080 \
+## Real time, recorded with ffmpeg (started by this script when the camera starts moving, so
+## every mode's recording starts at the same point of the path):
+##   godot --path . -s <this script> -- <scene> <settings.json> <mode> <seconds> <out.mp4>
+## <mode> is one of rig.gd's MODES; add ":ao" to show the AO term only (e.g. xegtao_high:ao).
+## ffmpeg must be on PATH, or set XEGTAO_FFMPEG to its full path. The game runs fullscreen
+## on a 1920x1080 screen and ffmpeg records that screen (ddagrab). Don't touch the computer meanwhile.
+##
+## Frame-exact, with Godot's Movie Maker (slower, but every mode gets identical frames):
+##   godot --path . --write-movie <out>.avi --fixed-fps 60 --resolution 1920x1080 \
 ##     -s <this script> -- <scene> <settings.json> <mode> [seconds]
 ## With <mode> "check" it renders nothing useful: it casts physics rays along the path and
 ## prints where the camera would pass through collision geometry.
@@ -31,12 +38,21 @@ func _run() -> void:
 	var settings: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(args[1]))
 	var mode_name: String = args[2]
 	var seconds: float = float(args[3]) if args.size() > 3 else 20.0
+	var record_to: String = args[4] if args.size() > 4 else ""
+	if not record_to.is_empty():
+		# Fullscreen, so the taskbar and other windows can't end up in the recording.
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		DisplayServer.window_set_title("xegtao-capture")
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)  # no tearing in the recording
 	_rig = load(here.path_join("rig.gd")).new()
 	if not await _rig.setup(root, args[0], settings):
 		quit(1)
 		return
+	# "<mode>:ao" shows only the AO term (Godot's SSAO debug view, or XeGTAO's).
+	var ao_only: bool = mode_name.ends_with(":ao")
+	mode_name = mode_name.trim_suffix(":ao")
 	if mode_name != "check":
-		_rig.apply_mode(mode_name)
+		_rig.apply_mode(mode_name, ao_only)
 
 	var path: Array = settings["path"]
 	var pos: Array[Vector3] = []
@@ -51,6 +67,11 @@ func _run() -> void:
 		quit(0)
 		return
 
+	if not record_to.is_empty():
+		await _run_recorded(pos, look, fov, seconds, record_to)
+		quit(0)
+		return
+
 	# Driven by frames actually drawn: a minimised window skips drawing, and the video
 	# must still get every pose.
 	var start: int = Engine.get_frames_drawn()
@@ -62,6 +83,44 @@ func _run() -> void:
 		_rig.place_camera(_at(pos, t), _at(look, t), fov)
 		await process_frame
 	quit(0)
+
+
+## Real time: the camera's place on the path comes from the clock, so a slow frame
+## doesn't stretch the video. Starts ffmpeg as the camera starts moving.
+func _run_recorded(pos: Array[Vector3], look: Array[Vector3], fov: float, seconds: float, out_file: String) -> void:
+	_rig.place_camera(_at(pos, 0.0), _at(look, 0.0), fov)
+	var settle_until: int = Time.get_ticks_msec() + 3000  # scene start-up, shaders, exposure
+	while Time.get_ticks_msec() < settle_until:
+		await process_frame
+	var ffmpeg: String = OS.get_environment("XEGTAO_FFMPEG")
+	if ffmpeg.is_empty():
+		ffmpeg = "ffmpeg"
+	# Desktop Duplication (ddagrab) sees what Vulkan presents; window capture (gdigrab
+	# title=...) only sees the window's first GDI frame. The window sits at the screen's
+	# top-left, so that 1920x1080 region is the game.
+	var win_pos: Vector2i = DisplayServer.window_get_position() - DisplayServer.screen_get_position()
+	var grab: String = "ddagrab=output_idx=0:framerate=60:draw_mouse=0:video_size=1920x1080:offset_x=%d:offset_y=%d" % [win_pos.x, win_pos.y]
+	var pid: int = OS.create_process(ffmpeg, [
+		"-y", "-loglevel", "error", "-f", "lavfi", "-i", grab, "-t", str(seconds + 2.0),
+		"-c:v", "h264_nvenc", "-preset", "p7", "-cq", "18",
+		ProjectSettings.globalize_path(out_file)])
+	if pid <= 0:
+		push_error("Could not start ffmpeg (%s)" % ffmpeg)
+		return
+	# Hold still while ffmpeg starts (its start-up time varies). The first moving frame is
+	# the sync point: cut every mode's recording there (see compare/make_video.py).
+	await create_timer(1.5).timeout
+	var start: int = Time.get_ticks_msec()
+	while true:
+		var elapsed: float = float(Time.get_ticks_msec() - start) / 1000.0
+		if elapsed > seconds + 0.5:
+			break
+		var t: float = _ease(int(elapsed * FPS), int(seconds * FPS))
+		_rig.place_camera(_at(pos, t), _at(look, t), fov)
+		await process_frame
+	# ffmpeg stops by itself after -t seconds; give it time to finish the file.
+	while OS.is_process_running(pid):
+		await create_timer(0.2).timeout
 
 
 func _ease(frame: int, total: int) -> float:

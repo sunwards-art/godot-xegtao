@@ -46,6 +46,7 @@ Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get 
 | `half_res_ao` | false | Compute AO at half resolution and upsample. Good on laptops, tablets and phones. |
 | `denoise_passes` | 2 | Spatial denoise passes (0 to 3) |
 | `max_accum_frames` | 32 | Frames averaged while the camera is still (up to 64). 1 turns it off. |
+| `motion_accum_frames` | 8 | Frames averaged while the camera moves (history is reprojected) |
 | `effect_radius` | 0.85 | World-space radius in metres (scaled by `radius_multiplier`, 1.457) |
 | `falloff_range` | 0.615 | How softly occlusion fades towards the edge of the radius |
 | `ao_intensity` | 1.0 | 0 = no AO, 1 = full, up to 2 |
@@ -56,12 +57,14 @@ Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get 
 
 ### Moving cameras
 
-Each frame uses a different noise pattern. While the camera is still, up to
-`max_accum_frames` frames are averaged and the result is clean in about half a second.
-While it moves, every frame starts again from a single sample, which shows some grain.
-In a game, turn on TAA (or FSR 2) so the noise averages out over time, or set
-`denoise_passes` to 3 for a softer but steadier result. For a modeling or viewer app,
-where the camera often stops, the defaults work as they are.
+Each frame samples a different noise pattern, and the results are averaged over time.
+The history is reprojected: every pixel finds where it was in the previous frame (from
+depth and the two camera matrices) and keeps averaging there, so moving shots are clean
+too, without TAA. Where a surface has just come into view, its history is dropped and
+it starts again. `max_accum_frames` (32) is used while the camera is still,
+`motion_accum_frames` (8) while it moves; lower it if fast moves leave AO trailing.
+Objects that move while the camera doesn't are not reprojected yet: call
+`reset_accumulation()` when they do, or keep `motion_accum_frames` low.
 
 `reset_accumulation()` restarts the accumulation if something in the scene moves while
 the camera doesn't. `debug_ao_only = true` shows the AO term on its own.
