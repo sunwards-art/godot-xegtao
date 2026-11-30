@@ -1,0 +1,56 @@
+{
+  "sky_hdri": "res://compare/scenes/Bistro_v5_2/san_giuseppe_bridge_4k.hdr",
+  "sky_energy": 1.0,
+  "exposure": 1.0,
+  "ambient_energy": 1.0,
+  "sun": [
+    -40.0,
+    120.0
+  ],
+  "sun_energy": 2.0,
+  "scene_light_scale": 0.0,
+  "views": [
+    {
+      "name": "cafe_front",
+      "pos": [
+        -10.33,
+        1.738,
+        4.272
+      ],
+      "look_at": [
+        -6.795,
+        1.338,
+        7.808
+      ],
+      "fov": 60
+    },
+    {
+      "name": "bistro_facade",
+      "pos": [
+        -10.33,
+        1.738,
+        4.272
+      ],
+      "look_at": [
+        -5.33,
+        1.338,
+        4.272
+      ],
+      "fov": 60
+    },
+    {
+      "name": "awning_street",
+      "pos": [
+        -10.33,
+        1.738,
+        4.272
+      ],
+      "look_at": [
+        -10.33,
+        1.338,
+        -0.728
+      ],
+      "fov": 60
+    }
+  ]
+}
