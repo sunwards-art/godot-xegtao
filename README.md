@@ -33,9 +33,10 @@ at half resolution, versus +1 ms for Godot's SSAO on Medium.
 
 ## Video
 
-[**Watch the comparison video**](https://github.com/sunwards-art/godot-xegtao/releases/latest)
-(83 s, 1080p): a flythrough of the Bistro showing only the AO term. Side by side first,
-then Godot's SSAO, then XeGTAO.
+[![Watch the comparison video on YouTube](https://img.youtube.com/vi/jFi2SL598IM/maxresdefault.jpg)](https://youtu.be/jFi2SL598IM)
+
+[**Watch on YouTube**](https://youtu.be/jFi2SL598IM) (83 s, 1080p): a flythrough of the
+Bistro showing only the AO term. Side by side first, then Godot's SSAO, then XeGTAO.
 
 ## More comparisons
 
