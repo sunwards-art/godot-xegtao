@@ -1,0 +1,4 @@
+.godot/
+*.import
+/compare/scenes/
+/compare/out/
