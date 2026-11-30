@@ -1,26 +1,51 @@
 # XeGTAO for Godot
 
-Ground-truth-based ambient occlusion for Godot 4.7, as a drop-in `CompositorEffect`.
-It's a GLSL port of Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO), adapted
-to Godot's renderers, with a few additions of my own.
+I ported Intel's XeGTAO ambient occlusion to Godot 4.7 and open sourced it.
 
-<!-- BISTRO_HERO_IMAGE -->
+![Godot SSAO and XeGTAO side by side, AO only, in the Lumberyard Bistro](docs/images/ao_terrace_awning.jpg)
 
-I wrote this for an architectural modeling app I'm building in Godot
-(<!-- APP_LINK -->). Godot's built-in SSAO tends to produce soft halos and misses
-the tight contact shadows that make a building model read as solid. XeGTAO fixes
-most of that, so I'm sharing the port.
+I'm making a game and needed a quick modelling tool that is becoming its own app now. Since
+I'm an architecture student, I'm combining game optimization with CAD.
 
-## What you get
+In Godot, the built-in SSAO runs well but it wasn't giving me the tight contact shadows a
+building model needs. So I ported Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO)
+(ground-truth-based ambient occlusion) as a drop-in CompositorEffect. It's free and
+MIT-licensed. At half resolution, performance is similar to Godot's AO.
 
-- **Forward+ and Mobile** renderers (tested on Vulkan; written for Metal too). Not the Compatibility renderer:
-  it has no compositor effects.
-- MSAA depth (2D and multisampled), perspective and **orthographic** cameras.
-- **Half-resolution mode** with a depth-aware upsample, at roughly the cost of Godot's SSAO.
-- **Accumulation over a few frames** while the camera is still, for a clean result
-  without TAA. It resets by itself when the camera moves.
-- Four quality levels (Low, Medium, High, Ultra), a spatial denoiser, and an optional
-  multi-bounce term so occlusion doesn't go too dark on bright surfaces.
+**What it does:**
+
+* Drop-in CompositorEffect, no engine changes. Forward+ and Mobile renderers.
+* Works with MSAA and orthographic cameras.
+* Reprojected temporal accumulation, so it stays clean while the camera moves, without TAA.
+* Four quality levels, an edge-aware denoiser, a half-resolution mode and an optional multi bounce term.
+
+Measured on my RTX 3050 Ti laptop, 1080p, MSAA 4x: about +2 ms for XeGTAO High, +0.5 to 1 ms
+at half resolution, versus +1 ms for Godot's SSAO on Medium.
+
+**Things to know:**
+
+* It's applied to the final image, so it also darkens direct light. Godot's SSAO only affects
+  ambient light by default. For a stylised or architectural look that's often what you want,
+  but it isn't physically correct in full sun. Still looks good in my opinion.
+* Objects that move while the camera stays still aren't reprojected yet. Call
+  `reset_accumulation()` when they move.
+* No Compatibility renderer (it has no compositor effects).
+
+## Video
+
+[**Watch the comparison video**](https://github.com/sunwards-art/godot-xegtao/releases/latest)
+(83 s, 1080p): a flythrough of the Bistro showing only the AO term. Side by side first,
+then Godot's SSAO, then XeGTAO.
+
+## More comparisons
+
+All AO only, Godot SSAO (Medium) on the left, XeGTAO (High) on the right, 1080p.
+
+![Plaza with the scooter](docs/images/ao_plaza_scooter.jpg)
+
+![Archway](docs/images/ao_archway.jpg)
+
+![Terrace tables](docs/images/ao_terrace_tables.jpg)
 
 ## Install
 
@@ -55,6 +80,8 @@ Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get 
 | `thin_occluder_compensation` | 0.12 | Reduces over-darkening behind thin objects |
 | `min_screen_radius_px` / `max_screen_radius_px` | 48 / 144 | Clamp the radius in pixels, so very close or far geometry stays sane |
 
+`debug_ao_only = true` shows the AO term on its own.
+
 ### Moving cameras
 
 Each frame samples a different noise pattern, and the results are averaged over time.
@@ -66,41 +93,49 @@ it starts again. `max_accum_frames` (32) is used while the camera is still,
 Objects that move while the camera doesn't are not reprojected yet: call
 `reset_accumulation()` when they do, or keep `motion_accum_frames` low.
 
-`reset_accumulation()` restarts the accumulation if something in the scene moves while
-the camera doesn't. `debug_ao_only = true` shows the AO term on its own.
+## Demo
 
-## How it compares
-
-<!-- COMPARISON_IMAGES_AND_TABLE -->
-
-Measured with `compare/compare.gd` (see below). Timings are GPU frame time from
-`RenderingServer.viewport_get_measured_render_time_gpu`, averaged over 120 frames.
+Open this project and run it. Keys: **1** no AO, **2** Godot SSAO, **3** XeGTAO,
+**V** AO only, **Q** quality, **H** half resolution. Right-drag to orbit, wheel to zoom.
 
 ## Running the comparison yourself
 
+Everything used for the images and video is in `compare/`.
+
+**Stills and timings** (run windowed, not `--headless`: it needs the GPU):
+
 ```
-godot --path . -s res://compare/compare.gd -- <scene> <views.json> <out_dir> [width] [height]
+godot --path . -s res://compare/compare.gd -- <scene> <views.json> <out_dir> [width] [height] [modes]
 ```
 
-With no arguments it renders the demo room. It saves, for every view, the final image
-and the AO term on its own for: no AO, Godot SSAO Medium and Ultra, XeGTAO High (settled
-and single-frame, as seen while moving), Ultra and High at half resolution, plus `timings.json` with the GPU, driver and Godot version.
-Run it windowed, not with `--headless`: it needs the GPU.
+With no arguments it renders the demo room. For every view it saves the final image and
+the AO term on its own for no AO, Godot SSAO Medium and Ultra, XeGTAO High (settled and
+single-frame), Ultra and High at half resolution, plus `timings.json` with the GPU, driver
+and Godot version. Timings are GPU frame time from
+`RenderingServer.viewport_get_measured_render_time_gpu`, averaged over 120 frames.
 
-## Demo
+**The Bistro.** Clone [Bistro-Demo-Tweaked](https://github.com/Jamsers/Bistro-Demo-Tweaked)
+into `compare/scenes/`, open it once in Godot 4.7, then copy `addons/xegtao/` into it, and
+`compare/*.gd` plus `compare/bistro/*` into a folder called `xegtao_compare/` inside it.
+`compare/bistro/views_bistro.json` holds the views, the flythrough path and the settings
+used here (native 1080p, MSAA 4x, no TAA, the demo's SSR and SSIL off).
 
-Open the project and run it. Keys: **1** no AO, **2** Godot SSAO, **3** XeGTAO,
-**V** AO only, **Q** quality, **H** half resolution. Right-drag to orbit, wheel to zoom.
+**Video.** `compare/bistro/record_all.sh` records one real-time flythrough per mode with
+ffmpeg (fullscreen; leave the computer alone while it runs), and `compare/make_video.py`
+cuts them at the first moving frame so they line up, then builds the video.
 
 ## Credits
 
-- Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO) (MIT), by Filip Strugar and
-  Steve McCalla, which this is a port of.
-- Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo, *Practical Real-Time
-  Strategies for Accurate Indirect Occlusion*, SIGGRAPH 2016 course notes: the GTAO
-  method and the multi-bounce approximation.
+- Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO) by Filip Strugar and Steve
+  McCalla (MIT), which this is a port of.
+- GTAO method and the multi-bounce approximation: Jorge Jimenez, Xian-Chun Wu, Angelo
+  Pesce and Adrian Jarabo, *Practical Real-Time Strategies for Accurate Indirect
+  Occlusion*, SIGGRAPH 2016.
 - Comparison scene: *Amazon Lumberyard Bistro*, Open Research Content Archive (ORCA),
-  CC-BY 4.0. Not included in this repository.
+  CC BY 4.0. Godot port by Logan Preshaw, tweaks by John James Gutib (Jamsers). Not
+  included in this repository.
+- Video music: Erik Satie, *Gymnopédie No. 1*, performed by Robin Alciatore (Musopen),
+  public domain.
 
 ## Licence
 
