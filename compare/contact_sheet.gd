@@ -3,8 +3,10 @@ extends SceneTree
 ## Renders thumbnails from a grid of candidate cameras so good comparison views can be
 ## picked by eye. Saves numbered contact sheets and candidates.json (index -> pos, look_at).
 ## Run windowed:
-##   godot --path . -s res://compare/contact_sheet.gd -- <scene> <settings.json> <out_dir> [grid] [eye_height]
-## settings.json uses the same keys as compare.gd's views file; "views" is ignored.
+##   godot --path . -s <this script> -- <scene> <settings.json> <out_dir> [grid] [eye_height]
+## settings.json uses rig.gd's settings; candidates use XeGTAO High. eye_height is
+## measured from the bottom of the scene's bounds, or from "candidate_area": {"center": [x, z],
+## "size": [sx, sz], "ground_y": y} when given, which also limits the grid to that area.
 
 const THUMB := Vector2i(480, 270)
 const COLUMNS: int = 6
@@ -22,58 +24,32 @@ func _frames(n: int) -> void:
 
 
 func _run() -> void:
+	var here: String = (get_script() as Script).resource_path.get_base_dir()
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var settings: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(args[1]))
 	var out_dir: String = ProjectSettings.globalize_path(args[2])
 	var grid: int = int(args[3]) if args.size() > 3 else 4
 	var eye_height: float = float(args[4]) if args.size() > 4 else 1.6
 	DirAccess.make_dir_recursive_absolute(out_dir)
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 	DisplayServer.window_set_size(THUMB)
 	root.size = THUMB
 
-	var scene := (load(args[0]) as PackedScene).instantiate() as Node3D
-	var rot: Array = settings.get("scene_rotation", [0.0, 0.0, 0.0])
-	scene.rotation_degrees = Vector3(rot[0], rot[1], rot[2])
-	scene.scale = Vector3.ONE * float(settings.get("scene_scale", 1.0))
-	root.add_child(scene)
-	_adjust_scene_lights(scene, settings)
+	var rig: RefCounted = load(here.path_join("rig.gd")).new()
+	if not await rig.setup(root, args[0], settings):
+		quit(1)
+		return
+	rig.apply_mode("xegtao_high")
+	rig.effect.max_accum_frames = 8
 
-	var sky := Sky.new()
-	var hdri: String = settings.get("sky_hdri", "")
-	if hdri.is_empty():
-		sky.sky_material = ProceduralSkyMaterial.new()
-	else:
-		var pano := PanoramaSkyMaterial.new()
-		pano.panorama = load(hdri)
-		pano.energy_multiplier = float(settings.get("sky_energy", 1.0))
-		sky.sky_material = pano
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX
-	env.tonemap_exposure = float(settings.get("exposure", 1.0))
-	env.ambient_light_energy = float(settings.get("ambient_energy", 1.0))
-	var world_env := WorldEnvironment.new()
-	world_env.environment = env
-	var compositor := Compositor.new()
-	compositor.compositor_effects = [XeGTAOCompositorEffect.new()]
-	world_env.compositor = compositor
-	root.add_child(world_env)
-	var sun := DirectionalLight3D.new()
-	var sa: Array = settings.get("sun", [-50.0, -35.0])
-	sun.rotation_degrees = Vector3(sa[0], sa[1], 0.0)
-	sun.light_energy = float(settings.get("sun_energy", 1.0))
-	sun.shadow_enabled = true
-	root.add_child(sun)
-	var cam := Camera3D.new()
-	cam.fov = 60.0
-	cam.far = 2000.0
-	root.add_child(cam)
-	cam.make_current()
-
-	var bounds := _bounds(scene)
+	var bounds := _bounds(rig.scene)
 	print("bounds %s .. %s" % [bounds.position, bounds.end])
+	if settings.has("candidate_area"):
+		var area: Dictionary = settings["candidate_area"]
+		var c: Array = area["center"]
+		var sz: Array = area["size"]
+		bounds = AABB(Vector3(c[0] - sz[0] * 0.5, float(area.get("ground_y", 0.0)), c[1] - sz[1] * 0.5),
+			Vector3(sz[0], 1.0, sz[1]))
 	var candidates: Array = []
 	for gx: int in range(grid):
 		for gz: int in range(grid):
@@ -90,11 +66,12 @@ func _run() -> void:
 	var sheet: Image = null
 	for i: int in range(candidates.size()):
 		var c: Dictionary = candidates[i]
-		cam.position = Vector3(c["pos"][0], c["pos"][1], c["pos"][2])
-		cam.look_at(Vector3(c["look_at"][0], c["look_at"][1], c["look_at"][2]), Vector3.UP)
-		await _frames(10)
+		rig.place_camera(Vector3(c["pos"][0], c["pos"][1], c["pos"][2]),
+			Vector3(c["look_at"][0], c["look_at"][1], c["look_at"][2]))
+		await _frames(12)
 		var img: Image = root.get_texture().get_image()
 		img.convert(Image.FORMAT_RGB8)
+		img.resize(THUMB.x, THUMB.y)
 		var slot: int = i % per_sheet
 		if slot == 0:
 			sheet = Image.create(THUMB.x * COLUMNS, THUMB.y * ROWS, false, Image.FORMAT_RGB8)
@@ -121,25 +98,3 @@ func _bounds(node: Node) -> AABB:
 			result = box if first else result.merge(box)
 			first = false
 	return result
-
-
-## Imported scenes often carry lights in another renderer's units (the Bistro's are for
-## Falcor). scene_light_scale multiplies their energy (0 hides them), scene_light_range
-## caps omni/spot ranges, scene_light_shadows turns their shadows on.
-func _adjust_scene_lights(node: Node, settings: Dictionary) -> void:
-	var scale_e: float = float(settings.get("scene_light_scale", 1.0))
-	var max_range: float = float(settings.get("scene_light_range", 0.0))
-	var shadows: bool = bool(settings.get("scene_light_shadows", false))
-	var stack: Array[Node] = [node]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		stack.append_array(n.get_children())
-		if n is Light3D:
-			var l := n as Light3D
-			l.visible = scale_e > 0.0
-			l.light_energy *= scale_e
-			l.shadow_enabled = shadows or l.shadow_enabled
-			if max_range > 0.0 and l is OmniLight3D:
-				(l as OmniLight3D).omni_range = minf((l as OmniLight3D).omni_range, max_range)
-			elif max_range > 0.0 and l is SpotLight3D:
-				(l as SpotLight3D).spot_range = minf((l as SpotLight3D).spot_range, max_range)
