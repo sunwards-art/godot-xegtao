@@ -150,5 +150,10 @@
     }
   ],
   "msaa_3d": 4,
-  "taa": false
+  "taa": false,
+  "alpha_to_coverage": true,
+  "env_overrides": {
+    "ssr_enabled": false,
+    "ssil_enabled": false
+  }
 }

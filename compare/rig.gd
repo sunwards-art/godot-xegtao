@@ -11,6 +11,12 @@ extends RefCounted
 ##   "scene_light_scale", "scene_light_range", "scene_light_shadows"  for imported lights
 ##   "native_resolution": true (default)  render at full window resolution, no upscaling
 ##   "msaa_3d": 0, 2, 4 or 8 (samples)   "taa": true/false   override the project's AA
+##   "screen_space_aa": "smaa" / "fxaa" / "none"
+##   "supersample": 2.0   render at this scale and downsample (captures only: slow)
+##   "alpha_to_coverage": true   let MSAA smooth alpha-tested surfaces (foliage) too
+##   "roughness_limiter": [amount, limit]   Godot's screen-space roughness limiter, which
+##       stops shiny silhouettes sparkling under MSAA (e.g. [0.25, 0.18]); [] turns it off
+##   "env_overrides": {"ssr_enabled": false, ...}   any Environment properties
 
 ## AO modes. "accum" is how many frames XeGTAO averages while the camera is still;
 ## 1 is what you get while it moves (without TAA).
@@ -50,6 +56,8 @@ func setup(p_root: Window, scene_path: String, p_settings: Dictionary) -> bool:
 	while not scene.is_inside_tree():
 		await root.get_tree().process_frame
 	_adjust_scene_lights()
+	if bool(settings.get("alpha_to_coverage", false)):
+		_alpha_to_coverage()
 	if bool(settings.get("use_scene_environment", false)):
 		# Let the scene's own scripts run first (the Bistro demo sets quality and resolution).
 		for i: int in range(3):
@@ -58,8 +66,31 @@ func setup(p_root: Window, scene_path: String, p_settings: Dictionary) -> bool:
 			return false
 	else:
 		_build_rig()
+	var overrides: Dictionary = settings.get("env_overrides", {})
+	for key: String in overrides:
+		env.set(key, overrides[key])
 	force_native_resolution()
 	return true
+
+
+## Alpha-tested materials (foliage, railings) alias under MSAA unless they use
+## alpha to coverage.
+func _alpha_to_coverage() -> void:
+	var seen: Dictionary = {}
+	var stack: Array[Node] = [scene]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		stack.append_array(n.get_children())
+		if not (n is MeshInstance3D) or (n as MeshInstance3D).mesh == null:
+			continue
+		var mi := n as MeshInstance3D
+		for s: int in range(mi.mesh.get_surface_count()):
+			var mat: Material = mi.get_active_material(s)
+			if mat is BaseMaterial3D and not seen.has(mat):
+				seen[mat] = true
+				var b := mat as BaseMaterial3D
+				if b.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR or b.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_HASH:
+					b.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE
 
 
 ## Full window resolution, no upscaler. Scenes like the Bistro demo set their own scale.
@@ -67,12 +98,19 @@ func force_native_resolution() -> void:
 	if not bool(settings.get("native_resolution", true)):
 		return
 	root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	root.scaling_3d_scale = 1.0
+	root.scaling_3d_scale = float(settings.get("supersample", 1.0))
+	if settings.has("screen_space_aa"):
+		root.screen_space_aa = {"smaa": Viewport.SCREEN_SPACE_AA_SMAA, "fxaa": Viewport.SCREEN_SPACE_AA_FXAA}.get(
+			String(settings["screen_space_aa"]), Viewport.SCREEN_SPACE_AA_DISABLED)
 	if settings.has("msaa_3d"):
 		var samples: int = int(settings["msaa_3d"])
 		root.msaa_3d = {0: Viewport.MSAA_DISABLED, 2: Viewport.MSAA_2X, 4: Viewport.MSAA_4X, 8: Viewport.MSAA_8X}.get(samples, Viewport.MSAA_4X)
 	if settings.has("taa"):
 		root.use_taa = bool(settings["taa"])
+	if settings.has("roughness_limiter"):
+		var rl: Array = settings["roughness_limiter"]
+		RenderingServer.screen_space_roughness_limiter_set_active(not rl.is_empty(),
+			float(rl[0]) if rl.size() > 0 else 0.25, float(rl[1]) if rl.size() > 1 else 0.18)
 
 
 func apply_mode(mode_name: String, ao_only: bool = false) -> void:
@@ -150,6 +188,8 @@ func _use_scene_rig() -> bool:
 		while driver.get_parent() != scene and driver.get_parent() != null:
 			driver = driver.get_parent()
 		driver.process_mode = Node.PROCESS_MODE_DISABLED
+		if driver is Node3D:
+			(driver as Node3D).visible = false  # e.g. a player model
 	# Demo scenes play music and capture the mouse; a capture run needs neither.
 	AudioServer.set_bus_mute(AudioServer.get_bus_index(&"Master"), true)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
