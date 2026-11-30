@@ -4,7 +4,7 @@ extends RefCounted
 
 ## Port of Intel XeGTAO (https://github.com/GameTechDev/XeGTAO, Source/), MIT licence,
 ## Copyright (C) 2016-2021 Intel Corporation. Godot port and changes: Copyright (c) 2026
-## Sunwards, MIT licence. See LICENSE.
+## Sunwards, MIT licence. See LICENSE and LICENSE-XEGTAO.
 ##
 ## GLSL 450 compute & raster shader sources implementing Intel XeGTAO
 ## (https://github.com/GameTechDev/XeGTAO/tree/master/Source)

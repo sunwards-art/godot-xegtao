@@ -4,7 +4,7 @@ extends CompositorEffect
 
 ## Port of Intel XeGTAO (https://github.com/GameTechDev/XeGTAO, Source/), MIT licence,
 ## Copyright (C) 2016-2021 Intel Corporation. Godot port and changes: Copyright (c) 2026
-## Sunwards, MIT licence. See LICENSE.
+## Sunwards, MIT licence. See LICENSE and LICENSE-XEGTAO.
 ##
 ## Intel XeGTAO (Ground Truth Ambient Occlusion) implemented as a Godot 4.7
 ## Forward+ & Forward Mobile CompositorEffect:

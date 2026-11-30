@@ -153,4 +153,5 @@ cuts them at the first moving frame so they line up, then builds the video.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE), which also carries Intel's notice for the original XeGTAO.
+MIT. See [LICENSE](LICENSE). The original XeGTAO is Intel's, also MIT: its notice is in
+[LICENSE-XEGTAO](LICENSE-XEGTAO) and must stay with the code.
