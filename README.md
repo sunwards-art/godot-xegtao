@@ -5,12 +5,11 @@ I ported Intel's XeGTAO ambient occlusion to Godot 4.7 and open sourced it.
 ![Godot SSAO and XeGTAO side by side, AO only, in the Lumberyard Bistro](docs/images/ao_terrace_awning.jpg)
 
 I'm making a game and needed a quick modelling tool that is becoming its own app now. Since
-I'm an architecture student, I'm combining game optimization with CAD.
+I'm an architecture student, I'm combining game optimization with CAD and this implementation will help.
 
-In Godot, the built-in SSAO runs well but it wasn't giving me the tight contact shadows a
-building model needs. So I ported Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO)
+In Godot, the built-in SSAO runs well but it wasn't giving me the tight contact shadows I needed. So I ported Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO)
 (ground-truth-based ambient occlusion) as a drop-in CompositorEffect. It's free and
-MIT-licensed. At half resolution, performance is similar to Godot's AO.
+MIT-licensed. At half resolution, performance is similar to Godot's AO, should work on most games and won´t take much to add into any project.
 
 **What it does:**
 
@@ -75,7 +74,7 @@ $WorldEnvironment.compositor = compositor   # or a Camera3D's compositor
 Or in the editor: on your `WorldEnvironment` (or `Camera3D`), create a `Compositor`,
 add an element to **Compositor Effects** and pick `XeGTAOCompositorEffect`.
 
-Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get both.
+Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get both. Although I´ve been mixing them and got some interesting results.
 
 ## Settings
 
@@ -155,3 +154,6 @@ cuts them at the first moving frame so they line up, then builds the video.
 
 MIT. See [LICENSE](LICENSE). The original XeGTAO is Intel's, also MIT: its notice is in
 [LICENSE-XEGTAO](LICENSE-XEGTAO) and must stay with the code.
+
+I hope this helps you!
+Feel free to contribute :)
