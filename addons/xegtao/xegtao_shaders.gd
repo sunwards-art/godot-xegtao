@@ -34,6 +34,7 @@ layout(set = 0, binding = 0, std140) uniform GTAOConsts {
 	vec4 reproj_params;       // x = cameraStill (0/1), y = reprojection depth tolerance (relative), zw = sign of prevProj x.x / y.y
 	mat4 reproj_view;         // this frame's view space -> last frame's view space (Godot convention, -Z forward)
 	mat4 prev_proj;           // last frame's projection
+	vec4 motion_params;       // x = hasVelocity (0/1), y = motionAccumFrames, z = history clamp margin (< 0: off), w = velocity sign
 } u_consts;
 
 float XeGTAO_ScreenSpaceToViewSpaceDepth(float raw_depth) {
@@ -566,11 +567,17 @@ layout(set = 0, binding = 1) uniform sampler2D u_working_depth;
 layout(set = 0, binding = 2) uniform sampler2D u_final_ao;
 layout(rgba16f, set = 0, binding = 3) uniform writeonly image2D u_history_out;
 layout(set = 0, binding = 4) uniform sampler2D u_history_in;
+layout(set = 0, binding = 5) uniform sampler2D u_velocity;  // Godot motion vectors (full res), when available
 
 // Temporal accumulation with reprojection. History texels are (ao, viewZ, sampleCount, finalAO).
 // Each pixel's view-space position is moved into last frame's view and the history is read
 // there (bilinear, per-tap depth check), so the average carries on while the camera moves.
 // Where the depth disagrees (newly visible surfaces) the history is dropped.
+// Moving objects: where Godot's motion vectors disagree with the camera-only reprojection,
+// the pixel belongs to a moving object; its history is read where the object was last frame
+// and averaged over fewer frames. Moving objects also change the AO of static surfaces around
+// them (contact shadows that appear or leave), so history far outside this frame's 3x3 AO
+// range is clamped to it and its sample count cut, which removes shadow trails.
 void main() {
 	ivec2 pix_coord = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 vp_size = ivec2(u_consts.viewport_info.xy + 0.5);
@@ -587,6 +594,14 @@ void main() {
 
 	float ao = clamp(texelFetch(u_final_ao, pix_coord, 0).r, 0.03, 1.0);
 	float count_out = 1.0;
+	float n_min = ao;
+	float n_max = ao;
+	for (int k = 0; k < 9; k++) {
+		ivec2 c = clamp(pix_coord + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), vp_size - 1);
+		float v = clamp(texelFetch(u_final_ao, c, 0).r, 0.03, 1.0);
+		n_min = min(n_min, v);
+		n_max = max(n_max, v);
+	}
 
 	if (u_consts.accum_params.z > 0.5 && u_consts.accum_params.y > 0.5) {
 		float max_accum = max(1.0, u_consts.accum_params.w);
@@ -600,10 +615,25 @@ void main() {
 			// Godot's projection can be y-flipped (Vulkan); follow its signs, as the depth
 			// reconstruction above assumes +x right and +y up on screen.
 			vec2 puv = vec2(0.5 + 0.5 * pndc.x * u_consts.reproj_params.z, 0.5 - 0.5 * pndc.y * u_consts.reproj_params.w);
+			float tol = max(1e-3, prev_z * u_consts.reproj_params.y);
+			bool moving = false;
+			if (u_consts.motion_params.x > 0.5) {
+				ivec2 full_size = ivec2(u_consts.full_viewport_info.xy + 0.5);
+				ivec2 full_pix = u_consts.full_viewport_info.w > 0.5 ? pix_coord * 2 : pix_coord;
+				full_pix = clamp(full_pix, ivec2(0), full_size - 1);
+				vec2 vuv = uv + u_consts.motion_params.w * texelFetch(u_velocity, full_pix, 0).xy;
+				// Static surfaces: the motion vector matches the camera reprojection (up to TAA
+				// jitter and precision). More than half a pixel apart: the object itself moved.
+				if (length((vuv - puv) * u_consts.viewport_info.xy) > 0.5) {
+					moving = true;
+					puv = vuv;
+					// Its depth last frame is unknown (it may have moved toward the camera).
+					tol = max(tol, prev_z * 0.1);
+				}
+			}
 			vec2 f = puv * u_consts.viewport_info.xy - 0.5;
 			ivec2 c0 = ivec2(floor(f));
 			vec2 fr = f - vec2(c0);
-			float tol = max(1e-3, prev_z * u_consts.reproj_params.y);
 			float w_sum = 0.0;
 			float ao_sum = 0.0;
 			float count_sum = 0.0;
@@ -625,7 +655,25 @@ void main() {
 			if (w_sum > 1e-3) {
 				float prev_ao = ao_sum / w_sum;
 				float prev_count = count_sum / w_sum;
-				if (u_consts.reproj_params.x > 0.5 && prev_count >= max_accum - 0.01) {
+				float motion_cap = clamp(u_consts.motion_params.y, 1.0, max_accum);
+				if (moving) {
+					prev_count = min(prev_count, motion_cap - 1.0);
+				}
+				float margin = u_consts.motion_params.z;
+				if (margin < 0.0) {  // clamping off
+					n_min = 0.0;
+					n_max = 1.0;
+					margin = 1.0;
+				}
+				bool in_range = prev_ao >= n_min && prev_ao <= n_max;
+				if (prev_ao < n_min - margin || prev_ao > n_max + margin) {
+					// The AO here changed a lot (a moving object's shadow came or went): drop
+					// most of the history so the new value shows within a few frames.
+					prev_count = min(prev_count, max(1.0, motion_cap * 0.5));
+				}
+				// Clamp to this frame's local range; small leftovers fade instead of staying.
+				prev_ao = clamp(prev_ao, n_min, n_max);
+				if (in_range && !moving && u_consts.reproj_params.x > 0.5 && prev_count >= max_accum - 0.01) {
 					// Converged and the camera is still: keep the result, don't add more noise.
 					ao = prev_ao;
 					count_out = prev_count;

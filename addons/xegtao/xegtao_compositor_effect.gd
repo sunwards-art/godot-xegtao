@@ -11,13 +11,15 @@ extends CompositorEffect
 ##   1. Depth prefilter -> 5-mip R32F viewspace depth pyramid (supports 2D & MSAA 2DMS)
 ##   2. Horizon-based main pass (Hilbert-R2 noise, full-res or half-res, R8 or RGBA8)
 ##   3. Edge-aware spatial denoise
-##   4. Depth-validated progressive accumulation + shaping (RGBA16F)
+##   4. Reprojected accumulation (camera + motion vectors), history clamp, shaping (RGBA16F)
 ##   5. Full-res composite with bilateral upsampling (compute on Forward+, raster multiply on Mobile)
 
 const XeGTAOShadersScript := preload("res://addons/xegtao/xegtao_shaders.gd")
 const DEPTH_MIP_LEVELS: int = 5
 const GROUP_SIZE: int = 8
-const UBO_BYTES: int = 320  # 12 vec4 + 2 mat4, see COMMON_HEADER
+const UBO_BYTES: int = 336  # 12 vec4 + 2 mat4 + 1 vec4, see COMMON_HEADER
+## Sign applied to Godot's velocity buffer to get last frame's UV (prev_uv = uv + sign * velocity).
+var velocity_sign: float = 1.0
 
 @export_range(0, 3, 1) var quality_level: int = 2 # 0: Low (1x2), 1: Medium (2x2), 2: High (3x4), 3: Ultra (9x3)
 @export_range(0, 3, 1) var denoise_passes: int = 2 # 2 passes matches MSAA without TAA
@@ -37,6 +39,18 @@ const UBO_BYTES: int = 320  # 12 vec4 + 2 mat4, see COMMON_HEADER
 ## Frames averaged while the camera moves. History is reprojected, so moving shots stay
 ## clean too; fewer frames here means less lag on fast moves.
 @export_range(1, 64, 1) var motion_accum_frames: int = 8
+## Use Godot's motion vectors so moving objects keep clean AO (Forward+ only; costs a
+## velocity buffer). Off: moving objects fall back to history clamping alone.
+@export var use_motion_vectors: bool = true:
+	set(value):
+		use_motion_vectors = value
+		needs_motion_vectors = value
+## Clamp the history to this frame's local AO range, so shadows of moving objects don't
+## leave trails. Off: the history is only checked against depth.
+@export var history_clamp: bool = true
+## How far (in AO units) the history may sit outside this frame's local AO range before it
+## counts as stale and gets clamped. Lower clears moving shadows faster but lets more noise in.
+@export_range(0.0, 0.5, 0.01) var history_clamp_margin: float = 0.08
 @export var ao_intensity: float = 1.0
 @export var multi_bounce_strength: float = 0.20
 var fog_enabled: bool = false
@@ -96,6 +110,7 @@ func _init() -> void:
 	var is_mobile_renderer: bool = (RenderingServer.get_current_rendering_method() == "mobile")
 	access_resolved_depth = not is_mobile_renderer
 	needs_normal_roughness = not is_mobile_renderer
+	needs_motion_vectors = use_motion_vectors and not is_mobile_renderer
 
 
 func _notification(what: int) -> void:
@@ -427,6 +442,13 @@ func reset_accumulation() -> void:
 	_reset_generation += 1
 
 
+## Call when objects moved but the camera did not, if you only redraw while
+## needs_more_accumulation() is true. Keeps the history (it is reprojected and clamped)
+## and asks for another full set of frames so the affected areas converge again.
+func notify_scene_changed() -> void:
+	_accum_frame = 0
+
+
 func needs_more_accumulation() -> bool:
 	return enabled and _initialized and (not interactive_mode) and max_accum_frames > 1 and (_applied_reset_generation != _reset_generation or _accum_frame < max_accum_frames)
 
@@ -452,7 +474,8 @@ func _quality_slices_steps() -> Vector2:
 
 
 func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection, has_normal: bool, is_interactive: bool,
-		history_valid: bool, accum_enabled: bool, accum_cap: int, camera_still: bool, reproj_view: Projection, prev_proj: Projection) -> void:
+		history_valid: bool, accum_enabled: bool, accum_cap: int, camera_still: bool, reproj_view: Projection, prev_proj: Projection,
+		has_velocity: bool) -> void:
 	var inv_proj: Projection = proj.inverse()
 	var is_ortho: bool = absf(proj.w.w) > 0.5
 
@@ -513,6 +536,9 @@ func _update_ubo(sz: Vector2i, ao_sz: Vector2i, is_half: bool, proj: Projection,
 	for m: Projection in [reproj_view, prev_proj]:  # std140 mat4, column-major
 		for col: Vector4 in [m.x, m.y, m.z, m.w]:
 			f.append_array([col.x, col.y, col.z, col.w])
+	# motion_params
+	f.append_array([1.0 if has_velocity else 0.0, float(clampi(motion_accum_frames, 1, maxi(1, max_accum_frames))),
+		maxf(0.0, history_clamp_margin) if history_clamp else -1.0, velocity_sign])
 	var bytes: PackedByteArray = f.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 
@@ -637,9 +663,18 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 		var use_normal: bool = normal_tex.is_valid()
 		var bound_normal: RID = normal_tex if use_normal else _tex_edges
 
+		var velocity_tex := RID()
+		if use_motion_vectors and not is_mobile_renderer and view_count == 1:
+			velocity_tex = rsb.get_velocity_texture(false)
+			if velocity_tex.is_valid():
+				var vfmt: RDTextureFormat = _rd.texture_get_format(velocity_tex)
+				if vfmt.width != sz.x or vfmt.height != sz.y or vfmt.samples != RenderingDevice.TEXTURE_SAMPLES_1:
+					velocity_tex = RID()
+		var has_velocity: bool = velocity_tex.is_valid()
+
 		var proj: Projection = rsd.get_view_projection(view) if view_count > 1 else cam_proj
 		_update_ubo(sz, _ao_size, _tex_half_res, proj, use_normal, is_interactive,
-			_history_valid, accum_enabled, accum_cap, not cam_changed, reproj_view, prev_proj)
+			_history_valid, accum_enabled, accum_cap, not cam_changed, reproj_view, prev_proj, has_velocity)
 
 		_rd.draw_command_begin_label("XeGTAO", Color(0.25, 0.72, 0.95, 1.0))
 
@@ -708,6 +743,7 @@ func _render_callback(p_effect_callback_type: int, p_render_data: RenderData) ->
 			_u_sampler_tex(2, src_ao),
 			_u_image(3, hist_out),
 			_u_sampler_tex(4, hist_in),
+			_u_sampler_tex(5, velocity_tex if has_velocity else _tex_edges),
 		])
 		cl = _rd.compute_list_begin()
 		_rd.compute_list_bind_compute_pipeline(cl, _pipe_accum)

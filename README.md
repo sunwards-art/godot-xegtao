@@ -16,6 +16,8 @@ MIT-licensed. At half resolution, performance is similar to Godot's AO, should w
 * Drop-in CompositorEffect, no engine changes. Forward+ and Mobile renderers.
 * Works with MSAA and orthographic cameras.
 * Reprojected temporal accumulation, so it stays clean while the camera moves, without TAA.
+* Moving objects don't leave AO trails: history follows Godot's motion vectors and is
+  clamped where the AO changed.
 * Four quality levels, an edge-aware denoiser, a half-resolution mode and an optional multi bounce term.
 
 Measured on my RTX 3050 Ti laptop, 1080p, MSAA 4x: about +2 ms for XeGTAO High, +0.5 to 1 ms
@@ -26,8 +28,8 @@ at half resolution, versus +1 ms for Godot's SSAO on Medium.
 * It's applied to the final image, so it also darkens direct light. Godot's SSAO only affects
   ambient light by default. For a stylised or architectural look that's often what you want,
   but it isn't physically correct in full sun. Still looks good in my opinion.
-* Objects that move while the camera stays still aren't reprojected yet. Call
-  `reset_accumulation()` when they move.
+* Moving objects and the contact shadows around them average fewer frames, so they're a
+  little noisier than the rest of the image while they move.
 * No Compatibility renderer (it has no compositor effects).
 
 ## Video
@@ -84,7 +86,10 @@ Turn Godot's own SSAO off in the `Environment` when you use this, or you'll get 
 | `half_res_ao` | false | Compute AO at half resolution and upsample. Good on laptops, tablets and phones. |
 | `denoise_passes` | 2 | Spatial denoise passes (0 to 3) |
 | `max_accum_frames` | 32 | Frames averaged while the camera is still (up to 64). 1 turns it off. |
-| `motion_accum_frames` | 8 | Frames averaged while the camera moves (history is reprojected) |
+| `motion_accum_frames` | 8 | Frames averaged while the camera moves, and on moving objects |
+| `use_motion_vectors` | true | Follow moving objects with Godot's motion vectors (Forward+ only; adds a velocity buffer) |
+| `history_clamp` | true | Clamp the history to this frame's local AO range, so moving shadows don't trail |
+| `history_clamp_margin` | 0.08 | How far the history may be off before most of it is dropped |
 | `effect_radius` | 0.85 | World-space radius in metres (scaled by `radius_multiplier`, 1.457) |
 | `falloff_range` | 0.615 | How softly occlusion fades towards the edge of the radius |
 | `ao_intensity` | 1.0 | 0 = no AO, 1 = full, up to 2 |
@@ -103,8 +108,36 @@ depth and the two camera matrices) and keeps averaging there, so moving shots ar
 too, without TAA. Where a surface has just come into view, its history is dropped and
 it starts again. `max_accum_frames` (32) is used while the camera is still,
 `motion_accum_frames` (8) while it moves; lower it if fast moves leave AO trailing.
-Objects that move while the camera doesn't are not reprojected yet: call
-`reset_accumulation()` when they do, or keep `motion_accum_frames` low.
+
+### Moving objects
+
+Two things go wrong when an object moves: its own surface reads history from where
+something else was, and the contact shadow it leaves behind stays in the history of the
+static floor under it. XeGTAO handles both:
+
+* With `use_motion_vectors` (Forward+), pixels whose Godot motion vector differs from the
+  camera reprojection belong to a moving object. Their history is read from where the
+  object was last frame and averaged over `motion_accum_frames`.
+* With `history_clamp`, the history of every pixel is clamped to the range of this frame's
+  AO in its 3x3 neighbourhood. Where it was more than `history_clamp_margin` outside that
+  range (a shadow came or went) most of the history is dropped, so the new AO shows within
+  a few frames. In a still scene the clamp changes nothing measurable.
+
+If you only redraw while `needs_more_accumulation()` is true, call `notify_scene_changed()`
+after objects move: it keeps the history and asks for another full set of frames.
+
+`compare/moving_objects.gd` measures this: a box and a ball slide past a wall for 48
+frames, then the AO is compared with a fully converged render of the same frame.
+
+| | Mean error | Pixels off by > 0.1 |
+|---|---|---|
+| Before (depth check only) | 0.0058 | 1.51% |
+| History clamp | 0.0007 | 0.02% |
+| History clamp + motion vectors | 0.0007 | 0.03% |
+
+With the camera orbiting at the same time: 0.0031 / 0.79% before, 0.0007 / 0.02% after.
+In this test the clamp does most of the work; motion vectors help surfaces that carry their
+own AO detail (crevices, interiors) as they move, which the scores here don't show.
 
 ## Demo
 
