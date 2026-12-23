@@ -1,0 +1,15 @@
+{
+ "xegtao_high_1f": {"kind":"xegtao"},
+ "xegtao_high": {"kind":"xegtao","accum":8,"warm":10},
+ "xegtao_ultra": {"kind":"xegtao","quality":3,"accum":8,"warm":10},
+ "xegtao_uncapped": {"kind":"xegtao","accum":8,"warm":10,"minPx":0,"maxPx":432},
+ "gtvbao_3x4x2": {"kind":"disc","vbao":[3,4],"thick":0.4},
+ "gtvbao_3x8x2": {"kind":"disc","vbao":[3,8],"thick":0.4},
+ "cortao_16": {"kind":"cortao","samples":16,"filter":2},
+ "disc_8": {"kind":"disc","samples":8},
+ "disc_12": {"kind":"disc","samples":12},
+ "disc_16": {"kind":"disc","samples":16},
+ "disc_16_smooth": {"kind":"disc","samples":16,"smooth":2},
+ "disc_16_half": {"kind":"disc","samples":16,"half":true},
+ "disc_32": {"kind":"disc","samples":32}
+}

@@ -1,0 +1,515 @@
+@tool
+class_name DiscAOShaders
+extends RefCounted
+
+## GLSL for DiscAO. The CORE_* strings hold the algorithm and compile both as GLSL 450
+## (Godot compute) and GLSL ES 3.00 (the WebGL test page in lab/), so what is measured
+## there is what runs here. Occluder model: CORTAO, (c) 2026 Daniel Isheden, MIT,
+## see LICENSE-CORTAO. The rest: (c) 2026 Sunwards, MIT.
+
+## std140 size: 8 vec4, 4 uvec4, 4 vec4, 16 vec4, 512 vec4.
+const PARAMS_BYTES: int = 16 * (8 + 4 + 4 + 16 + 512)
+
+const CORE_PARAMS: String = """
+#define DAO_PATTERNS 16
+layout(DAO_UBO_LAYOUT) uniform DiscAOParams {
+	vec4 ao_res;      // AO size xy, 1 / size zw
+	vec4 full_res;    // full size xy, z = full pixels per AO pixel (1 or 2), w = orthographic (0/1)
+	vec4 unproj;      // view xy (at depth 1 if perspective) = uv * xy + zw
+	vec4 depth_conv;  // perspective: z = 1 / (raw * x + y), orthographic: z = raw * x + y
+	vec4 radius;      // x = world radius, y = max radius per unit of depth, z = normal bias per unit of depth, w = fade start (fraction of the radius)
+	vec4 tune;        // x = mip bias, y = 1 / max slope compensation, z = backface threshold, w = occluder size scale
+	vec4 filt;        // x = plane tolerance (pixels), y = occluder reach (pixels) from which smoothing is at full strength
+	vec4 shape;       // x = intensity, y = power, z = bounce albedo, w = AO-only view (0/1, Mobile path)
+	uvec4 fade_mask[4]; // rays that still count at 16 distances between fade start and radius
+	vec4 block_turn[4];                // xy = cos, sin of each 4x4 block's extra turn, zw = the same for its rays
+	vec4 ray_turn[DAO_PATTERNS];       // xy = cos, sin of the ray set's turn
+	vec4 disc[DAO_PATTERNS * 32];      // xy = sample position in the unit disc, z = occluder size, w = log2(ring radius)
+} dao;
+"""
+
+const CORE_COMMON: String = """
+vec3 dao_view_pos(vec2 uv, float z) {
+	vec2 d = uv * dao.unproj.xy + dao.unproj.zw;
+	return vec3(dao.full_res.w > 0.5 ? d : d * z, -z);
+}
+
+// World size of one AO pixel at depth z.
+float dao_pixel_size(float z) {
+	return abs(dao.unproj.x) * dao.ao_res.z * (dao.full_res.w > 0.5 ? 1.0 : z);
+}
+
+// Position of a pixel in the 4x4 pattern tile, in Bayer order: every 2x2 block already
+// spreads its four patterns evenly over the disc.
+int dao_pattern(ivec2 px) {
+	int x = px.x & 3, y = px.y & 3;
+	int a = x ^ y;
+	return ((a & 1) << 3) | ((y & 1) << 2) | (a & 2) | ((y & 2) >> 1);
+}
+
+// 32 bits: linear depth as a float whose 10 lowest bits hold a sphere-mapped normal (CORTAO's packing).
+uint dao_pack(float z, vec3 n) {
+	vec2 e = n.xy * inversesqrt(max(2.0 + 2.0 * n.z, 1e-6));
+	ivec2 q = ivec2(round(clamp(e, -1.0, 1.0) * 15.0));
+	return (floatBitsToUint(z) & ~1023u) | (uint(q.x) & 31u) | ((uint(q.y) & 31u) << 5u);
+}
+
+float dao_unpack_depth(uint p) {
+	return uintBitsToFloat(p & ~1023u);
+}
+
+vec3 dao_unpack_normal(uint p) {
+	ivec2 q = (ivec2(int(p), int(p)) << ivec2(27, 22)) >> 27;
+	vec2 e = vec2(q) * (1.0 / 15.0);
+	float z = max(1.0 - dot(e, e), 0.0);
+	return vec3(e * (2.0 * sqrt(z)), 2.0 * z - 1.0);
+}
+
+// What travels between the passes, in 32 bits so that a filter tap is a single fetch:
+// depth (16-bit float), visibility (8 bits), occluder reach (5), tile coverage (3).
+uint dao_encode(float z, vec3 a) {
+	uvec3 q = uvec3(clamp(a, 0.0, 1.0) * vec3(255.0, 31.0, 7.0) + 0.5);
+	return (packHalf2x16(vec2(z, 0.0)) & 0xFFFFu) | (q.x << 16u) | (q.y << 24u) | (q.z << 29u);
+}
+
+vec4 dao_decode(uint p) { // xyz = visibility, reach, coverage, w = depth
+	return vec4(vec3(uvec3(p >> 16u, p >> 24u, p >> 29u) & uvec3(255u, 31u, 7u)) / vec3(255.0, 31.0, 7.0), unpackHalf2x16(p & 0xFFFFu).x);
+}
+
+void dao_basis(vec3 n, out vec3 t, out vec3 b) { // Frisvad; n.z > -1
+	float a = 1.0 / max(1.0 + n.z, 1e-5);
+	float c = n.x * n.y * a;
+	t = vec3(n.x * n.x * a - 1.0, c, n.x);
+	b = vec3(c, n.y * n.y * a - 1.0, n.y);
+}
+"""
+
+## Needs: usampler2D u_packed (mips, nearest), usampler3D u_table (nearest), DAO_SAMPLES.
+const CORE_TRACE: String = """
+// Returns visibility (x) and how far away the occluders are, as a fraction of the radius (y).
+vec2 dao_trace(ivec2 px, float z, vec3 n) {
+	vec2 uv = (vec2(px) + 0.5) * dao.ao_res.zw;
+	bool ortho = dao.full_res.w > 0.5;
+	vec3 p = dao_view_pos(uv, z);
+	vec3 v = ortho ? vec3(0.0, 0.0, 1.0) : normalize(-p);
+	p += n * (dao.radius.z * (ortho ? 1.0 : z));
+
+	float r = ortho ? dao.radius.x : min(dao.radius.x, z * dao.radius.y);
+	// Radius of the camera-facing disc that covers the whole sampling sphere on screen.
+	float disc_r = ortho ? r : r * z * inversesqrt(max(z * z - r * r, 1e-6 * z * z));
+	float px_r = disc_r / dao_pixel_size(z);
+	float lod_base = log2(max(px_r * inversesqrt(max(v.z, 0.1)), 1e-3)) + dao.tune.x;
+
+	vec3 right, up;
+	dao_basis(v, right, up);
+	right *= disc_r;
+	up *= disc_r;
+
+	int pat = dao_pattern(px);
+	vec4 block = dao.block_turn[dao_pattern(px >> 2) >> 2];
+	vec3 t, b;
+	dao_basis(n, t, b);
+	vec2 turn = dao.ray_turn[pat].xy;
+	turn = vec2(turn.x * block.z - turn.y * block.w, turn.x * block.w + turn.y * block.z);
+	mat3 to_tangent = mat3(turn.x * t + turn.y * b, turn.x * b - turn.y * t, n);
+
+	float r2 = r * r;
+	float inv_fade = 16.0 / max(1.0 - dao.radius.w, 1e-3);
+	uint rays = 0u;
+	float reach = 0.0;
+	for (int i = 0; i < DAO_SAMPLES; i++) {
+		vec4 s = dao.disc[pat * 32 + i];
+		vec2 o = vec2(s.x * block.x - s.y * block.y, s.x * block.y + s.y * block.x);
+		vec3 q = p + right * o.x + up * o.y;
+		vec2 suv = ((ortho ? q.xy : q.xy / -q.z) - dao.unproj.zw) / dao.unproj.xy;
+		if (any(lessThan(suv, vec2(0.0))) || any(greaterThanEqual(suv, vec2(1.0)))) {
+			continue;
+		}
+		uint pk = textureLod(u_packed, suv, max(lod_base + s.w, 0.0)).r;
+		float sz = dao_unpack_depth(pk);
+		vec3 d = dao_view_pos(suv, sz) - p;
+		float l2 = dot(d, d);
+		if (sz <= 0.0 || l2 >= r2 || dot(d, n) <= 0.0) {
+			continue;
+		}
+		float inv_l = inversesqrt(l2);
+		d *= inv_l;
+		vec3 sn = dao_unpack_normal(pk);
+		// A surface seen at an angle is larger than it looks: grow the occluder to match.
+		float size = r * s.z * inv_l * inversesqrt(max(dot(sn, v), dao.tune.y));
+		if (dot(sn, d) < dao.tune.z) {
+			// Push the occluder one radius into its surface, so flat ground does not shade itself.
+			d = normalize(d - sn * (size / max(1.0 - 0.5 * size * size, 1e-6)));
+		}
+		vec3 h = d * to_tangent;
+		vec3 tc = vec3(h.xy * inversesqrt(8.0 * h.z + 8.0) + 0.5, size * 0.70710678);
+		uint hit = h.z > -0.99 ? textureLod(u_table, tc, 0.0).r : 0u;
+		float dist = 1.0 / (inv_l * r);
+		int fade = int((dist - dao.radius.w) * inv_fade);
+		if (fade >= 0) {
+			hit &= dao.fade_mask[(fade >> 2) & 3][fade & 3];
+		}
+		reach += float(bitCount(hit & ~rays)) * dist;
+		rays |= hit;
+	}
+	float count = float(bitCount(rays));
+	return vec2(1.0 - count / 32.0, count > 0.0 ? reach / count : 1.0);
+}
+"""
+
+## Needs: usampler2D u_noisy (dao_encode values).
+const CORE_FILTER: String = """
+// Weighs a neighbour by how close it lies to the plane of the centre pixel's surface.
+float dao_same_surface(ivec2 q, float z, vec3 p, vec3 n, float inv_tol) {
+	vec3 d = dao_view_pos((vec2(q) + 0.5) * dao.ao_res.zw, z) - p;
+	return z > 0.0 ? clamp(1.5 - abs(dot(d, n)) * inv_tol, 0.0, 1.0) : 0.0;
+}
+
+// 5x5 window with half weights on its border: along each axis every one of the four pattern
+// columns weighs the same (1/2 + 1/2, 1, 1, 1), so on a surface the 16 patterns average out
+// completely, and unlike a 4x4 box the window is centred on the pixel.
+vec3 dao_filter(ivec2 px, float z, vec3 n) {
+	ivec2 hi = ivec2(dao.ao_res.xy) - 1;
+	vec3 p = dao_view_pos((vec2(px) + 0.5) * dao.ao_res.zw, z);
+	float inv_tol = 1.0 / (dao.filt.x * dao_pixel_size(z));
+	vec2 sum = dao_decode(texelFetch(u_noisy, px, 0).r).xy;
+	float w_sum = 1.0;
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			ivec2 q = px + ivec2(x, y);
+			if ((x == 0 && y == 0) || any(lessThan(q, ivec2(0))) || any(greaterThan(q, hi))) {
+				continue;
+			}
+			vec4 s = dao_decode(texelFetch(u_noisy, q, 0).r);
+			float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
+			w *= dao_same_surface(q, s.w, p, n, inv_tol);
+			sum += w * s.xy;
+			w_sum += w;
+		}
+	}
+	return vec3(sum / w_sum, w_sum / 16.0);
+}
+
+// Smoothing pass, run once or twice: nine taps four pixels apart with weights 1/2, 1, 1/2, so
+// the four kinds of 4x4 blocks weigh the same and all 64 patterns average out. Occlusion from
+// far away varies slowly and is smoothed; where the occluders are close (contact shadows) the
+// pixel keeps its value, unless an edge left the first pass with too few pixels.
+vec3 dao_smooth(ivec2 px, float z, vec3 n) {
+	vec3 c = dao_decode(texelFetch(u_noisy, px, 0).r).xyz;
+	float px_size = dao_pixel_size(z);
+	float reach_px = c.y * min(dao.radius.x, z * dao.radius.y) / px_size;
+	float strength = max(min(reach_px / dao.filt.y, 1.0), 1.0 - c.z);
+	if (strength < 0.02) {
+		return c;
+	}
+	ivec2 hi = ivec2(dao.ao_res.xy) - 1;
+	vec3 p = dao_view_pos((vec2(px) + 0.5) * dao.ao_res.zw, z);
+	float inv_tol = 1.0 / (dao.filt.x * px_size);
+	vec2 sum = c.xy;
+	float w_sum = 1.0;
+	for (int i = 0; i < 9; i++) {
+		ivec2 o = ivec2(i % 3 - 1, i / 3 - 1);
+		ivec2 q = px + o * 4;
+		if (i == 4 || any(lessThan(q, ivec2(0))) || any(greaterThan(q, hi))) {
+			continue;
+		}
+		vec4 s = dao_decode(texelFetch(u_noisy, q, 0).r);
+		float w = (o.x == 0 ? 1.0 : 0.5) * (o.y == 0 ? 1.0 : 0.5) * strength;
+		w *= dao_same_surface(q, s.w, p, n, inv_tol);
+		sum += w * s.xy;
+		w_sum += w;
+	}
+	return vec3(sum / w_sum, c.z);
+}
+"""
+
+
+# ---------------------------------------------------------------- Godot compute passes
+
+const HEADER: String = "#version 450\n#define DAO_UBO_LAYOUT set = 0, binding = 0, std140\n" + CORE_PARAMS + CORE_COMMON
+const GROUP: String = "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+
+## Reads the centre pixel: exact depth and normal (full-resolution inputs, also in half-res mode).
+const CENTER: String = """
+layout(set = 0, binding = 1) uniform usampler2D u_packed;
+layout(set = 0, binding = 2) uniform sampler2D u_normal;
+bool dao_center(ivec2 px, out float z, out vec3 n) {
+	z = dao_unpack_depth(texelFetch(u_packed, px, 0).r);
+	n = texelFetch(u_normal, px * int(dao.full_res.z), 0).xyz * 2.0 - 1.0;
+	n = dot(n, n) > 0.01 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+	return z > 0.0;
+}
+"""
+
+
+## CORTAO's occluder table, built once: bit j is set where a disc in direction (x, y) and of
+## size z blocks ray j. The cell a ray falls in always blocks it, however small the disc.
+const TABLE_GLSL: String = """#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(r32ui, set = 0, binding = 0) uniform writeonly uimage3D u_table;
+void main() {
+	vec3 cell = vec3(gl_GlobalInvocationID);
+	vec2 e = (cell.xy + 0.5) / 24.0 * 2.0 - 1.0;
+	float z = max(1.0 - dot(e, e), 0.0);
+	vec3 dir = vec3(e * (2.0 * sqrt(z)), 2.0 * z - 1.0);
+	float size = 1.41421356 * (cell.z + 0.5) / 16.0;
+	uint bits = 0u;
+	for (int i = 0; i < 32; i++) {
+		float r = sqrt((float(i) + 0.5) / 32.0);
+		float a = float(i) * 2.39996323;
+		vec3 ray = vec3(cos(a) * r, sin(a) * r, sqrt(1.0 - r * r));
+		vec2 own = floor((ray.xy * inversesqrt(8.0 * ray.z + 8.0) + 0.5) * 24.0);
+		if ((z > 0.0 && dot(dir, ray) > 1.0 - 0.5 * size * size) || own == cell.xy) {
+			bits |= 1u << i;
+		}
+	}
+	imageStore(u_table, ivec3(cell), uvec4(bits, 0u, 0u, 0u));
+}
+"""
+
+
+## Depth + normal -> packed pyramid. Mips keep one real pixel out of four in a rotating
+## pattern; averaging would invent surfaces that are not there.
+## from_msaa / make_normals: the Mobile renderer has no resolved depth and no normal buffer.
+static func build_pack_glsl(from_msaa: bool, make_normals: bool) -> String:
+	var normal_io: String = "layout(rgba8, set = 0, binding = 9) uniform writeonly image2D u_out_normal;" if make_normals \
+		else "layout(set = 0, binding = 2) uniform sampler2D u_normal;"
+	return HEADER + GROUP + "layout(set = 0, binding = 1) uniform %s u_depth;\n" % ("sampler2DMS" if from_msaa else "sampler2D") \
+		+ normal_io + """
+layout(r32ui, set = 0, binding = 3) uniform writeonly uimage2D u_out[6];
+
+float linear_depth(ivec2 px) {
+	float raw = texelFetch(u_depth, clamp(px, ivec2(0), ivec2(dao.full_res.xy) - 1), 0).r;
+	if (raw <= 0.0) {
+		return 0.0; // sky
+	}
+	float d = raw * dao.depth_conv.x + dao.depth_conv.y;
+	return dao.full_res.w > 0.5 ? d : 1.0 / d;
+}
+
+vec3 full_pos(ivec2 px, float z) {
+	return dao_view_pos((vec2(px) + 0.5) / dao.full_res.xy, z);
+}
+
+// The flatter of the two depth slopes along one axis belongs to the pixel's own surface.
+vec3 slope(ivec2 px, ivec2 dir, vec3 p) {
+	float za = linear_depth(px - dir), zb = linear_depth(px + dir);
+	vec3 a = p - full_pos(px - dir, za), b = full_pos(px + dir, zb) - p;
+	return (zb <= 0.0 || (za > 0.0 && abs(a.z) < abs(b.z))) ? a : b;
+}
+
+vec3 view_normal(ivec2 px, float z) {
+""" + ("""	vec3 p = full_pos(px, z);
+	vec3 n = normalize(cross(slope(px, ivec2(0, 1), p), slope(px, ivec2(1, 0), p)));
+	return dot(n, p) > 0.0 && dao.full_res.w < 0.5 ? -n : n;
+""" if make_normals else """	vec3 n = texelFetch(u_normal, px, 0).xyz * 2.0 - 1.0;
+	return dot(n, n) > 0.01 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+""") + """}
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	int scale = int(dao.full_res.z);
+""" + ("""	if (any(greaterThanEqual(px, ivec2(dao.full_res.xy)))) {
+		return;
+	}
+	float z = linear_depth(px);
+	vec3 n = z > 0.0 ? view_normal(px, z) : vec3(0.0, 0.0, 1.0);
+	imageStore(u_out_normal, px, vec4(n * 0.5 + 0.5, 0.0));
+	if (px % scale != ivec2(0)) {
+		return;
+	}
+	px /= scale;
+	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
+		return;
+	}
+""" if make_normals else """	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
+		return;
+	}
+	float z = linear_depth(px * scale);
+	vec3 n = z > 0.0 ? view_normal(px * scale, z) : vec3(0.0, 0.0, 1.0);
+""") + """	uint data = z > 0.0 ? dao_pack(z, n) : 0u;
+	imageStore(u_out[0], px, uvec4(data, 0u, 0u, 0u));
+	for (int mip = 1; mip < 6; mip++) {
+		ivec2 next = px >> 1;
+		if ((px & 1) != (next.yx & 1)) {
+			return;
+		}
+		px = next;
+		// Constant indices: dynamic indexing of image arrays is an optional feature.
+		switch (mip) {
+			case 1: imageStore(u_out[1], px, uvec4(data, 0u, 0u, 0u)); break;
+			case 2: imageStore(u_out[2], px, uvec4(data, 0u, 0u, 0u)); break;
+			case 3: imageStore(u_out[3], px, uvec4(data, 0u, 0u, 0u)); break;
+			case 4: imageStore(u_out[4], px, uvec4(data, 0u, 0u, 0u)); break;
+			case 5: imageStore(u_out[5], px, uvec4(data, 0u, 0u, 0u)); break;
+		}
+	}
+}
+"""
+
+
+const TRACE_GLSL: String = HEADER + GROUP + CENTER + """
+layout(constant_id = 0) const int DAO_SAMPLES = 16;
+layout(set = 0, binding = 3) uniform usampler3D u_table;
+layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D u_out;
+""" + CORE_TRACE + """
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
+		return;
+	}
+	float z;
+	vec3 n;
+	vec2 r = dao_center(px, z, n) ? dao_trace(px, z, n) : vec2(1.0);
+	imageStore(u_out, px, uvec4(dao_encode(z, vec3(r, 1.0)), 0u, 0u, 0u));
+}
+"""
+
+
+const FILTER_GLSL: String = HEADER + GROUP + CENTER + """
+layout(set = 0, binding = 3) uniform usampler2D u_noisy;
+layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D u_out;
+""" + CORE_FILTER + """
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
+		return;
+	}
+	float z;
+	vec3 n;
+	vec3 r = dao_center(px, z, n) ? dao_filter(px, z, n) : vec3(1.0);
+	imageStore(u_out, px, uvec4(dao_encode(z, r), 0u, 0u, 0u));
+}
+"""
+
+
+const SMOOTH_GLSL: String = HEADER + GROUP + CENTER + """
+layout(set = 0, binding = 3) uniform usampler2D u_noisy;
+layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D u_out;
+""" + CORE_FILTER + """
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
+		return;
+	}
+	float z;
+	vec3 n;
+	vec3 r = dao_center(px, z, n) ? dao_smooth(px, z, n) : vec3(1.0);
+	imageStore(u_out, px, uvec4(dao_encode(z, r), 0u, 0u, 0u));
+}
+"""
+
+
+## Needs: usampler2D u_ao (dao_encode values), dao_depth_at(px, sample), DAO_DEPTH_SAMPLES.
+const CORE_OUTPUT: String = """
+// AO for one depth, from the AO pixels around a full-resolution pixel that lie closest to it.
+float dao_ao_for_depth(ivec2 px, float z) {
+	float scale = dao.full_res.z;
+	vec2 at = (vec2(px) + 0.5) / scale - 0.5;
+	ivec2 hi = ivec2(dao.ao_res.xy) - 1;
+	ivec2 c = ivec2(round(at));
+	float inv_tol = 1.0 / (2.0 * dao_pixel_size(z));
+	float sum = 0.0;
+	float w_sum = 0.0;
+	for (int i = 0; i < 9; i++) {
+		ivec2 q = clamp(c + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), hi);
+		vec4 s = dao_decode(texelFetch(u_ao, q, 0).r);
+		if (s.w <= 0.0) {
+			continue;
+		}
+		vec2 d = max(vec2(0.0), 1.0 - abs(vec2(q) - at) * 0.75);
+		float e = (s.w - z) * inv_tol;
+		float w = (d.x * d.y + 1e-3) / (0.05 + e * e);
+		sum += w * s.x;
+		w_sum += w;
+	}
+	return w_sum > 0.0 ? sum / w_sum : 1.0;
+}
+
+float dao_shape(float ao) {
+	ao = pow(clamp(ao, 0.0, 1.0), dao.shape.y);
+	float k = dao.shape.z; // light bounced back by the surroundings, fit by Jimenez et al. 2016
+	float bounced = ((ao * (2.0404 * k - 0.3324) + (-4.7951 * k + 0.6417)) * ao + (2.7552 * k + 0.6903)) * ao;
+	ao = k > 0.0 ? max(ao, bounced) : ao;
+	return clamp(mix(1.0, ao, dao.shape.x), 0.0, 1.0);
+}
+
+// The engine keeps one AO value per pixel, but an MSAA edge pixel holds several surfaces.
+// Averaging the AO of the surfaces its samples hit gives the edge the right blend.
+float dao_output(ivec2 px) {
+	float z0 = dao_depth_at(px, 0);
+#if DAO_DEPTH_SAMPLES > 1
+	float lo = z0, hi = z0;
+	float zs[DAO_DEPTH_SAMPLES];
+	zs[0] = z0;
+	for (int i = 1; i < DAO_DEPTH_SAMPLES; i++) {
+		zs[i] = dao_depth_at(px, i);
+		lo = min(lo, zs[i]);
+		hi = max(hi, zs[i]);
+	}
+	float px_world = abs(dao.unproj.x) / dao.full_res.x * (dao.full_res.w > 0.5 ? 1.0 : hi);
+	if (lo <= 0.0 || hi - lo > 4.0 * px_world) {
+		float sum = 0.0, count = 0.0;
+		for (int i = 0; i < DAO_DEPTH_SAMPLES; i++) {
+			if (zs[i] > 0.0) {
+				sum += dao_ao_for_depth(px, zs[i]);
+				count += 1.0;
+			}
+		}
+		return count > 0.0 ? sum / count : 1.0;
+	}
+#endif
+	if (z0 <= 0.0) {
+		return 1.0;
+	}
+	return dao.full_res.z > 1.5 ? dao_ao_for_depth(px, z0) : dao_decode(texelFetch(u_ao, px, 0).r).x;
+}
+"""
+
+
+## Writes the texture Godot's scene shader reads as SSAO.
+static func build_output_glsl(depth_samples: int) -> String:
+	return HEADER + GROUP + "#define DAO_DEPTH_SAMPLES %d\n" % depth_samples \
+		+ "layout(set = 0, binding = 3) uniform %s u_depth;" % ("sampler2DMS" if depth_samples > 1 else "sampler2D") + """
+layout(set = 0, binding = 2) uniform usampler2D u_ao;
+layout(r8, set = 0, binding = 4) uniform writeonly image2D u_out;
+""" + DEPTH_AT + CORE_OUTPUT + """
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(dao.full_res.xy)))) {
+		return;
+	}
+	imageStore(u_out, px, vec4(dao_shape(dao_output(px)), 0.0, 0.0, 1.0));
+}
+"""
+
+
+const DEPTH_AT: String = """
+float dao_depth_at(ivec2 px, int i) {
+	float raw = texelFetch(u_depth, px, i).r;
+	if (raw <= 0.0) {
+		return 0.0;
+	}
+	float d = raw * dao.depth_conv.x + dao.depth_conv.y;
+	return dao.full_res.w > 0.5 ? d : 1.0 / d;
+}
+"""
+
+const APPLY_VERT_GLSL: String = """#version 450
+void main() {
+	gl_Position = vec4(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0, 0.0, 1.0);
+}
+"""
+
+
+## Mobile: a multiply-blended full-screen triangle (its colour buffer cannot be written by compute).
+static func build_apply_frag_glsl(depth_samples: int) -> String:
+	return HEADER + "#define DAO_DEPTH_SAMPLES %d\n" % depth_samples \
+		+ "layout(set = 0, binding = 3) uniform %s u_depth;" % ("sampler2DMS" if depth_samples > 1 else "sampler2D") + """
+layout(set = 0, binding = 2) uniform usampler2D u_ao;
+layout(location = 0) out vec4 o_color;
+""" + DEPTH_AT + CORE_OUTPUT + """
+void main() {
+	o_color = vec4(vec3(dao_shape(dao_output(ivec2(gl_FragCoord.xy)))), 1.0);
+}
+"""

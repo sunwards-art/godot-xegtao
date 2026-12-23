@@ -10,8 +10,8 @@ extends SceneTree
 ##   "views": [{"name": "...", "pos": [x, y, z], "look_at": [x, y, z], "fov": 60}]
 ## With no arguments it renders the demo room into compare/out/demo.
 
-const WARMUP_FRAMES: int = 40
-const TIMED_FRAMES: int = 120
+var WARMUP_FRAMES: int = int(OS.get_environment("WARMUP")) if OS.has_environment("WARMUP") else 40
+var TIMED_FRAMES: int = int(OS.get_environment("TIMED")) if OS.has_environment("TIMED") else 120
 
 var _rig: RefCounted
 
@@ -76,7 +76,7 @@ func _run() -> void:
 				var ao: Image = _rig.xegtao_ao_image(width, height)
 				if ao != null:
 					ao.save_png(out_dir.path_join(name + "__ao.png"))
-			elif mode.has("ssao"):
+			elif mode.has("ssao") or mode.has("disc"):
 				_rig.apply_mode(mode_name, true)
 				await _frames(WARMUP_FRAMES)
 				root.get_texture().get_image().save_png(out_dir.path_join(name + "__ao.png"))
