@@ -19,7 +19,7 @@ layout(DAO_UBO_LAYOUT) uniform DiscAOParams {
 	vec4 depth_conv;  // perspective: z = 1 / (raw * x + y), orthographic: z = raw * x + y
 	vec4 radius;      // x = world radius, y = max radius per unit of depth, z = normal bias per unit of depth, w = fade start (fraction of the radius)
 	vec4 tune;        // x = mip bias, y = 1 / max slope compensation, z = backface threshold, w = occluder size scale
-	vec4 filt;        // x = plane tolerance (pixels), y = how far AO may be averaged, as a fraction of the distance to its occluders
+	vec4 filt;        // x = plane tolerance (pixels), y = how far AO may be averaged, as a fraction of the distance to its occluders, z = thickness behind back-facing surfaces
 	vec4 shape;       // x = intensity, y = power, z = bounce albedo, w = AO-only view (0/1, Mobile path)
 	uvec4 fade_mask[4]; // rays that still count at 16 distances between fade start and radius
 	vec4 ray_turn[DAO_PATTERNS];       // xy = cos, sin of the ray set's turn
@@ -178,10 +178,12 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 			continue;
 		}
 		float inv_l = inversesqrt(l2);
+		vec3 offset = d;
 		d *= inv_l;
+		vec3 seen = d;
 		vec3 sn = dao_unpack_normal(pk);
 		// A surface seen at an angle is larger than it looks: grow the occluder to match.
-		float size = r * s.z * inv_l * inversesqrt(max(dot(sn, v), dao.tune.y));
+		float size = r * s.z * dao.tune.w * inv_l * inversesqrt(max(dot(sn, v), dao.tune.y));
 		if (dot(sn, d) < dao.tune.z) {
 			// Push the occluder one radius into its surface, so flat ground does not shade itself.
 			d = normalize(d - sn * (size / max(1.0 - 0.5 * size * size, 1e-6)));
@@ -196,6 +198,28 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		}
 		near += float(bitCount(hit & ~rays)) / max(dist, 0.01);
 		rays |= hit;
+		// Seen from behind: something solid lies between here and that surface, such as the hidden
+		// underside of a ball on the floor. Continue the occluder away from the camera.
+		if (dao.filt.z > 0.0 && dot(sn, seen) > 0.3) {
+			for (int k = 1; k <= 2; k++) {
+				vec3 e = offset - v * (dao.filt.z * r * s.z * float(k));
+				float e2 = dot(e, e);
+				if (dot(e, n) <= 0.0 || e2 >= r2) {
+					break;
+				}
+				float inv_e = inversesqrt(e2);
+				vec3 g = (e * inv_e) * to_tangent;
+				vec3 gc = vec3(g.xy * inversesqrt(8.0 * g.z + 8.0) + 0.5, r * s.z * dao.tune.w * inv_e * 0.70710678);
+				uint more = textureLod(u_table, gc, 0.0).r;
+				float far = 1.0 / (inv_e * r);
+				int f = int((far - dao.radius.w) * inv_fade);
+				if (f >= 0) {
+					more &= dao.fade_mask[(f >> 2) & 3][f & 3];
+				}
+				near += float(bitCount(more & ~rays)) / max(far, 0.01);
+				rays |= more;
+			}
+		}
 	}
 	float count = float(bitCount(rays));
 	return vec2(1.0 - count / 32.0, sqrt(32.0 / (near + 32.0 - count)));

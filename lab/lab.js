@@ -127,7 +127,7 @@ class Lab {
   daoParams(o, w, h, step) {
     const cam = this.cam, f = new Float32Array(4 * (8 + 4 + 16 + 512)), u = new Uint32Array(f.buffer), mv = (a, i) => f.set(a, i * 4), N = o.samples ?? 16; const c = DISC_AO.defaults(o);
     mv([w, h, 1 / w, 1 / h], 0); mv([cam.w, cam.h, step, 0], 1); mv(cam.unproj, 2); mv([1, 0, 0, 0], 3); const mc = cam.ty * c.maxScreen * 2; mv([o.radius, mc / Math.hypot(mc, 1), cam.tx / w * c.bias, c.fade], 4);
-    mv([c.mipBias, 1 / c.maxSlope, c.backface, c.size], 5); mv([c.tol, c.reachPx, 0, 0], 6); mv([1, c.power, 0, 0], 7);
+    mv([c.mipBias, 1 / c.maxSlope, c.backface, c.size], 5); mv([c.tol, c.reachPx, c.thickness, 0], 6); mv([1, c.power, 0, 0], 7);
     u.set(DISC_AO.fadeMasks(), 32); f.set(DISC_AO.turns(o), 48); f.set(DISC_AO.discs(N, c), 112); return f;
   }
   disc(o) {
@@ -144,12 +144,12 @@ class Lab {
   run(m) { return this[m.kind](m); }
 }
 window.DISC_AO = {
-  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 6, backface: .5, size: 1.12, tol: 1.2, reachPx: .15, skew: 3, power: 1.3, ringMix: 11, angMix: 5, ...o }),
+  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 6, backface: .5, size: 1, thickness: 1.4, tol: 1.2, reachPx: .15, skew: 3, power: 1.15, ringMix: 11, angMix: 5, ...o }),
   // Rays get different reach: ray j stops counting at the (j-th of 32) step between fade start and radius.
   fadeMasks() { const order = []; for (let j = 0; j < 32; j++) { let r = 0; for (let b = 0; b < 5; b++) if (j & (1 << b)) r |= 16 >> b; order.push(r); } const m = []; for (let k = 0; k < 16; k++) { let v = 0; order.forEach((r, j) => { if ((r + .5) / 32 > (k + .5) / 16) v |= 1 << j; }); m.push(v >>> 0); } return m; },
   turns(o) { const a = []; for (let p = 0; p < 16; p++) { const t = ((p * 5 % 16 + .5) / 16) * 2 * Math.PI; a.push(Math.cos(t), Math.sin(t), 0, 0); } return a; },
   // 16 patterns of N samples: ring i of every pattern shares one annulus, inside which the 16 patterns form a rank-1 lattice (turn, radius).
-  discs(N, c) { const a = new Float32Array(16 * 32 * 4), e = c.skew * .5; for (let p = 0; p < 16; p++) for (let i = 0; i < N; i++) { const i0 = (i / N) ** e, i1 = ((i + 1) / N) ** e, dith = ((p * 7 + i * (c.ringMix) + .5 * 1) % 16 + .0) / 16 + 1 / 64, ang = i * GA + ((p + i * (c.angMix)) % 16 + .5) / 16 * 2 * Math.PI, r = i0 + (i1 - i0) * dith; a.set([Math.cos(ang) * r, Math.sin(ang) * r, Math.sqrt(i1 * i1 - i0 * i0) * c.size, Math.log2(i1)], (p * 32 + i) * 4); } return a; },
+  discs(N, c) { const a = new Float32Array(16 * 32 * 4), e = c.skew * .5; for (let p = 0; p < 16; p++) for (let i = 0; i < N; i++) { const i0 = (i / N) ** e, i1 = ((i + 1) / N) ** e, dith = ((p * 7 + i * (c.ringMix) + .5 * 1) % 16 + .0) / 16 + 1 / 64, ang = i * GA + ((p + i * (c.angMix)) % 16 + .5) / 16 * 2 * Math.PI, r = i0 + (i1 - i0) * dith; a.set([Math.cos(ang) * r, Math.sin(ang) * r, Math.sqrt(i1 * i1 - i0 * i0), Math.log2(i1)], (p * 32 + i) * 4); } return a; },
 };
 // ---------------------------------------------------------------- metrics
 window.LAB_METRICS = {
