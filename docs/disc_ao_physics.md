@@ -65,16 +65,45 @@ The average barely moves. The gain is in the shape of the shadows under spheres,
 lookup less. A setting without step 3 scored better on average (65.5), but made contacts too light
 (0.31 instead of 0.19 where ray tracing has 0.14), which is easy to see. The picture won over the number.
 
+## Making room for it
+
+The physics made DiscAO High about 4% slower than XeGTAO High on a software renderer. The first
+table says more samples cannot find what is hidden, so High went from 16 samples to 12. Fewer discs leave
+gaps between them, which made contacts lighter (0.32 instead of 0.29 in the darkest parts under spheres, where ray
+tracing has 0.24). Making the discs larger as their number falls brings that back to 0.29 to 0.31. The power 0.28 in that
+rule was fitted.
+
+| 5 tuning views, contrast 1.3 | 16 samples (now Ultra) | 12 samples (now High) |
+|---|---|---|
+| Error, each at its best contrast | 67.2 | 67.4 |
+| Darkest parts under three spheres (ray traced: 0.25, 0.24, 0.24) | 0.29, 0.27, 0.28 | 0.29, 0.29, 0.31 |
+| Cost, and XeGTAO High in the same runs | 183 ms, 175 ms | 165 ms, 169 ms |
+
+Smoothing with half the taps was cheaper too, but left visible mottling on walls, so it was dropped.
+
 ## Limits of this study
 
-Paper sites (arXiv, universities, publishers) are blocked from the machine this was made on. The
-sources below were found by search and read as summaries only, so the formulas were derived here and
-checked by ray tracing, not copied. I found no earlier AO method that gives each ray a random
+
+The relevant parts of the arXiv papers, the two GPU Gems chapters and the PBR book were read directly.
+Sources on university and publisher sites were blocked from the machine this was made on and are known from
+summaries only. No speed was measured on a real GPU. What the sources read directly say about the ideas above:
+
+- Exponentially distributed chords are what the Markovian mixture papers assume, as step 1 does. Whether real scenes
+  follow it is a guess.
+- The VBAO authors use one constant thickness and call a better estimate per sample future work.
+- The PBR book's Beer's law and optical thickness match the reading in step 4. Its cone around a sphere uses the
+  sine ρ/d; a flat disc seen face on uses the tangent, as step 2 does.
+- Jin et al. (December 2026) show that pixels sharing samples in regular blocks make errors that look like
+  shading and survive denoising. DiscAO turns its pattern in every block, which addresses the same problem.
+
+I found no earlier AO method that gives each ray a random
 exponential thickness, but a search is not proof that there is none.
 
 - Levermore, Pomraning et al., radiative transfer in binary Markovian mixtures; [d'Eon, attenuation law](https://arxiv.org/abs/1903.08783); [transit lengths in Markovian mixtures](https://arxiv.org/abs/2412.19359)
 - [Variants of Cauchy's mean chord formula](https://arxiv.org/abs/1908.06608) (mean chord = 4V/S)
 - [View factors in radiative heat transfer](https://en.wikipedia.org/wiki/View_factor); [form factor derivation](https://sibaku.github.io/computer-graphics/2017/04/08/derivation-view-factor-fully-visible.html)
+- [Jin et al. 2026, blue-noise AO with occlusion-point reuse](https://arxiv.org/abs/2612.36645); [occlusion-point reuse](https://arxiv.org/abs/2607.23122)
+- [Physically Based Rendering, 4th edition](https://github.com/mmp/pbr-book-website): spheres, transmittance
 - [Therrien et al. 2023, visibility bitmask](https://arxiv.org/abs/2301.11376) (VBAO)
 - [Vermeer, Stochastic-Depth Ambient Occlusion](https://repository.tudelft.nl/record/uuid:debacf53-0b53-49a8-a66f-fea9e561ddff): extra random depth layers, another answer to hidden geometry
 - [Durand et al. 2005, frequency analysis of light transport](https://people.csail.mit.edu/fredo/PUBLI/Fourier/index.htm); [Egan et al. 2011, directional occlusion](https://dspace.mit.edu/handle/1721.1/73078); [Schwarzhaupt et al. 2012, irradiance caching](https://cs.dartmouth.edu/~wjarosz/publications/schwarzhaupt12practical.html): why smoothing may follow occluder distance
