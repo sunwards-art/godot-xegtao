@@ -19,7 +19,7 @@ layout(DAO_UBO_LAYOUT) uniform DiscAOParams {
 	vec4 depth_conv;  // perspective: z = 1 / (raw * x + y), orthographic: z = raw * x + y
 	vec4 radius;      // x = world radius, y = max radius per unit of depth, z = normal bias per unit of depth, w = fade start (fraction of the radius)
 	vec4 tune;        // x = mip bias, y = 1 / max slope compensation, z = backface threshold, w = occluder size scale
-	vec4 filt;        // x = plane tolerance (pixels), y = how far AO may be averaged, as a fraction of the distance to its occluders, z = thickness behind back-facing surfaces
+	vec4 filt;        // x = plane tolerance (pixels), y = how far AO may be averaged, as a fraction of the distance to its occluders, z = mean length of the solids behind what is seen, in radii
 	vec4 shape;       // x = intensity, y = power, z = bounce albedo, w = AO-only view (0/1, Mobile path)
 	uvec4 fade_mask[4]; // rays that still count at 16 distances between fade start and radius
 	vec4 ray_turn[DAO_PATTERNS];       // xy = cos, sin of the ray set's turn
@@ -130,6 +130,18 @@ vec4 dao_block(ivec2 b) {
 	return vec4(cos(a.x), sin(a.x), cos(a.y), sin(a.y));
 }
 
+// Rays blocked by a disc in direction h (tangent space). spread = (radius / distance)^2, so the
+// cosine of its angular radius is 1 / sqrt(1 + spread): exact at any distance, also at a contact.
+// Of the rays, ended / 16 are left out, always the same ones first.
+uint dao_disc(vec3 h, float spread, int ended) {
+	if (h.z <= -0.99 || ended > 15) {
+		return 0u;
+	}
+	vec3 cell = vec3(h.xy * inversesqrt(8.0 * h.z + 8.0) + 0.5, sqrt(1.0 - inversesqrt(1.0 + spread)));
+	uint hit = textureLod(u_table, cell, 0.0).r;
+	return ended < 0 ? hit : hit & dao.fade_mask[(ended >> 2) & 3][ended & 3];
+}
+
 // Returns visibility (x) and the harmonic mean distance of what the rays hit, as a fraction of
 // the radius (y): the distance over which AO can change (Ward's irradiance caching).
 vec2 dao_trace(ivec2 px, float z, vec3 n) {
@@ -178,46 +190,36 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 			continue;
 		}
 		float inv_l = inversesqrt(l2);
-		vec3 offset = d;
-		d *= inv_l;
-		vec3 seen = d;
+		vec3 dir = d * inv_l;
 		vec3 sn = dao_unpack_normal(pk);
-		// A surface seen at an angle is larger than it looks: grow the occluder to match. Not where
-		// it is seen from behind: that is an outline, and the shadow would become too wide.
-		float grow = inversesqrt(max(dot(sn, v), dao.tune.y));
-		float size = r * s.z * dao.tune.w * inv_l * mix(grow, 1.0, clamp(dot(sn, seen) * 4.0, 0.0, 1.0));
-		if (dot(sn, d) < dao.tune.z) {
+		float behind = dot(sn, dir); // > 0: this surface is seen from its back
+		float area = r * s.z * dao.tune.w;
+		area *= area;
+		// A surface seen at an angle by the camera is larger than it looks (1 / cosine). Not where it
+		// is seen from behind: that is an outline, and the shadow would become too wide.
+		float slope = mix(1.0 / max(dot(sn, v), dao.tune.y), 1.0, clamp(behind * 4.0, 0.0, 1.0));
+		float spread = area * slope * inv_l * inv_l; // squared tangent of the disc's angular radius
+		if (behind < dao.tune.z) {
 			// Push the occluder one radius into its surface, so flat ground does not shade itself.
-			d = normalize(d - sn * (size / max(1.0 - 0.5 * size * size, 1e-6)));
+			dir = normalize(dir - sn * min(sqrt(spread), 8.0));
 		}
-		vec3 h = d * to_tangent;
-		vec3 tc = vec3(h.xy * inversesqrt(8.0 * h.z + 8.0) + 0.5, size * 0.70710678);
-		uint hit = h.z > -0.99 ? textureLod(u_table, tc, 0.0).r : 0u;
 		float dist = 1.0 / (inv_l * r);
-		int fade = int((dist - dao.radius.w) * inv_fade);
-		if (fade >= 0) {
-			hit &= dao.fade_mask[(fade >> 2) & 3][fade & 3];
-		}
+		uint hit = dao_disc(dir * to_tangent, spread, int((dist - dao.radius.w) * inv_fade));
 		near += float(bitCount(hit & ~rays)) / max(dist, 0.01);
 		rays |= hit;
 		// Seen from behind: something solid lies between here and that surface, such as the hidden
-		// underside of a ball on the floor. Continue the occluder away from the camera.
-		if (dao.filt.z > 0.0 && dot(sn, seen) > 0.3) {
-			for (int k = 1; k <= 2; k++) {
-				vec3 e = offset - v * (dao.filt.z * r * s.z * float(k));
-				float e2 = dot(e, e);
-				if (dot(e, n) <= 0.0 || e2 >= r2) {
-					break;
-				}
+		// underside of a ball on the floor. Light crossing solids of unknown size meets the end of
+		// one after a random length; for a mean of L the share still inside after t is exp(-t / L).
+		// Each ray draws its own length, so only that share of them is blocked further back. The disc
+		// there is larger: solids bulge out behind their outline.
+		if (behind > 0.0 && dao.filt.z > 0.0) {
+			vec3 e = d - v * (2.5 * r * s.z);
+			float e2 = dot(e, e);
+			if (dot(e, n) > 0.0 && e2 < r2) {
 				float inv_e = inversesqrt(e2);
-				vec3 g = (e * inv_e) * to_tangent;
-				vec3 gc = vec3(g.xy * inversesqrt(8.0 * g.z + 8.0) + 0.5, r * s.z * dao.tune.w * inv_e * 0.70710678);
-				uint more = textureLod(u_table, gc, 0.0).r;
 				float far = 1.0 / (inv_e * r);
-				int f = int((far - dao.radius.w) * inv_fade);
-				if (f >= 0) {
-					more &= dao.fade_mask[(f >> 2) & 3][f & 3];
-				}
+				int ended = int(16.0 - 16.0 * exp(-2.5 * s.z / dao.filt.z));
+				uint more = dao_disc((e * inv_e) * to_tangent, 3.0 * area * inv_e * inv_e, max(ended, int((far - dao.radius.w) * inv_fade)));
 				near += float(bitCount(more & ~rays)) / max(far, 0.01);
 				rays |= more;
 			}

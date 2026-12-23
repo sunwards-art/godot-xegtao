@@ -30,9 +30,9 @@ const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by nu
 ## How far away geometry still occludes, in metres.
 @export_range(0.05, 16.0, 0.01, "or_greater") var radius: float = 0.85
 @export_range(0.0, 2.0, 0.01) var intensity: float = 1.0
-## Contrast. AO from the screen misses hidden occluders and comes out a little light; 1.15 makes
+## Contrast. AO from the screen misses hidden occluders and comes out a little light; 1.3 makes
 ## up for that and is closest to ray tracing on average. Higher is darker.
-@export_range(0.5, 4.0, 0.01) var power: float = 1.15
+@export_range(0.5, 4.0, 0.01) var power: float = 1.3
 ## How much AO also darkens lamps and sun. 0 is physically right, 1 is the stylised look.
 ## Forward+ only: on Mobile everything is darkened.
 @export_range(0.0, 1.0, 0.01) var light_affect: float = 0.0
@@ -43,9 +43,9 @@ const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by nu
 @export_range(0.0, 1.0, 0.01) var bounce_albedo: float = 0.0
 ## Let distant occluders fade out over the last part of the radius (0: hard limit).
 @export_range(0.0, 1.0, 0.01) var fade: float = 0.0
-## How far things are assumed to continue behind what the camera sees, relative to the spacing of
-## the samples. Darkens the ground under balls and other overhangs. 0 turns it off.
-@export_range(0.0, 3.0, 0.01) var thickness: float = 1.4
+## Average length of the solid parts of the scene behind what the camera sees, as a fraction of
+## the radius. Darkens the ground under balls and other overhangs. 0 turns it off.
+@export_range(0.0, 3.0, 0.01) var thickness: float = 0.6
 ## Smoothing passes. More passes reach further, but only where the occluders
 ## are far enough away: open walls get smooth, contact shadows stay sharp. Fewer is faster.
 @export_range(0, 3, 1) var smoothing_passes: int = 3
@@ -53,8 +53,8 @@ const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by nu
 @export_group("Advanced")
 ## Largest radius on screen, as a fraction of the screen height.
 @export_range(0.05, 1.0, 0.01) var max_screen_radius: float = 0.4
-@export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.0
-@export_range(1.0, 16.0, 0.1) var max_slope_compensation: float = 6.0
+@export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.2
+@export_range(1.0, 16.0, 0.1) var max_slope_compensation: float = 10.0
 @export_range(-1.0, 1.0, 0.01) var backface_threshold: float = 0.5
 @export_range(0.0, 8.0, 0.01) var normal_bias_pixels: float = 1.0
 @export_range(-8.0, 0.0, 0.1) var mip_bias: float = -4.0

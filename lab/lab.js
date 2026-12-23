@@ -144,7 +144,7 @@ class Lab {
   run(m) { return this[m.kind](m); }
 }
 window.DISC_AO = {
-  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 6, backface: .5, size: 1, thickness: 1.4, tol: 1.2, reachPx: .15, skew: 3, power: 1.15, ringMix: 11, angMix: 5, ...o }),
+  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 10, backface: .5, size: 1.2, thickness: .6, tol: 1.2, reachPx: .15, skew: 3, power: 1.3, ringMix: 11, angMix: 5, ...o }),
   // Rays get different reach: ray j stops counting at the (j-th of 32) step between fade start and radius.
   fadeMasks() { const order = []; for (let j = 0; j < 32; j++) { let r = 0; for (let b = 0; b < 5; b++) if (j & (1 << b)) r |= 16 >> b; order.push(r); } const m = []; for (let k = 0; k < 16; k++) { let v = 0; order.forEach((r, j) => { if ((r + .5) / 32 > (k + .5) / 16) v |= 1 << j; }); m.push(v >>> 0); } return m; },
   turns(o) { const a = []; for (let p = 0; p < 16; p++) { const t = ((p * 5 % 16 + .5) / 16) * 2 * Math.PI; a.push(Math.cos(t), Math.sin(t), 0, 0); } return a; },

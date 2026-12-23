@@ -24,8 +24,8 @@ and leaves transparent objects alone.
 | `quality` | High | 8, 12, 16 or 24 samples per pixel |
 | `half_resolution` | false | Compute a quarter of the pixels |
 | `radius` | 0.85 | Reach in metres |
-| `intensity`, `power` | 1, 1.15 | The defaults are closest to ray tracing. Raise `power` for darker AO |
-| `thickness` | 1.4 | How far things continue behind what the camera sees. Darkens the ground under balls and overhangs; 0 turns it off |
+| `intensity`, `power` | 1, 1.3 | The defaults are closest to ray tracing. Raise `power` for darker AO |
+| `thickness` | 0.6 | Average length of solids behind what the camera sees, as a fraction of `radius`. Darkens the ground under balls and overhangs; 0 turns it off |
 | `light_affect` | 0 | How much AO also darkens lamps and sun (1 is closer to the XeGTAO add-on's look) |
 | `bounce_albedo` | 0 | Brightens corners between light surfaces |
 | `fade` | 0 | Fades distant occluders out instead of stopping at the radius |
@@ -70,9 +70,11 @@ Subtract `no_ao` from the others in `compare/out/disc/timings.json`.
 
 1. **Samples are discs** (CORTAO). Every depth sample stands for a small disc of surface. A
    lookup table gives the bits of the 32 rays it blocks, so light passes behind thin things.
-2. **Things are solid.** The camera cannot see the underside of a ball on the floor, yet that is
-   what darkens the floor. Where a sample's surface is seen from behind, two more discs continue
-   it away from the camera (`thickness`). VBAO makes the same assumption.
+2. **Things are solid, but not endless.** The camera cannot see the underside of a ball on the
+   floor, yet that is what darkens the floor. Where a surface is seen from behind, one more disc
+   continues it away from the camera. Nobody knows how far, so each of the 32 rays draws its own
+   depth from the distribution that light meets in a random mix of solids and gaps. See
+   [the physics notes](../../docs/disc_ao_physics.md).
 3. **16 interlocking patterns in a 4 × 4 tile**, turned differently in every tile.
 4. **A 5 × 5 filter with half weights on the border.** Each of the 16 patterns weighs exactly
    the same, so on a surface the pattern cancels out instead of being blurred.
