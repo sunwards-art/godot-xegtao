@@ -182,8 +182,10 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		d *= inv_l;
 		vec3 seen = d;
 		vec3 sn = dao_unpack_normal(pk);
-		// A surface seen at an angle is larger than it looks: grow the occluder to match.
-		float size = r * s.z * dao.tune.w * inv_l * inversesqrt(max(dot(sn, v), dao.tune.y));
+		// A surface seen at an angle is larger than it looks: grow the occluder to match. Not where
+		// it is seen from behind: that is an outline, and the shadow would become too wide.
+		float grow = inversesqrt(max(dot(sn, v), dao.tune.y));
+		float size = r * s.z * dao.tune.w * inv_l * mix(grow, 1.0, clamp(dot(sn, seen) * 4.0, 0.0, 1.0));
 		if (dot(sn, d) < dao.tune.z) {
 			// Push the occluder one radius into its surface, so flat ground does not shade itself.
 			d = normalize(d - sn * (size / max(1.0 - 0.5 * size * size, 1e-6)));
@@ -273,7 +275,8 @@ vec3 dao_filter(ivec2 px, float z, vec3 n) {
 	return vec3(sum / w_sum, w_sum / 16.0);
 }
 
-// Smoothing passes at growing distances (step = 4, 8, 16 pixels). How far AO may be averaged
+// Smoothing passes, the widest first so that the finer ones clean up after it. None of the steps is
+// a multiple of 4, or they would keep what remains of the 4x4 pattern next to edges. How far AO may be averaged
 // follows from how near the occluders are: over a wide open wall a long way, at a contact shadow
 // or in a crease not at all. Both the centre and the other pixel have a say. Taps come in
 // mirrored pairs of equal weight, which leaves gradients where they are, also next to edges.
@@ -484,7 +487,7 @@ void main() {
 
 
 const SMOOTH_GLSL: String = HEADER + GROUP + CENTER + """
-layout(constant_id = 0) const int DAO_SPACING = 4;
+layout(constant_id = 0) const int DAO_SPACING = 2;
 layout(set = 0, binding = 3) uniform usampler2D u_noisy;
 layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D u_out;
 """ + CORE_FILTER + """

@@ -22,6 +22,7 @@ const GOLDEN_ANGLE: float = 2.39996322972865332
 
 enum Quality { LOW, MEDIUM, HIGH, ULTRA }
 const SAMPLES: Array[int] = [8, 12, 16, 24]
+const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by number of passes
 
 @export var quality: Quality = Quality.HIGH
 ## Compute AO on a quarter of the pixels and bring it back along the surfaces.
@@ -45,7 +46,7 @@ const SAMPLES: Array[int] = [8, 12, 16, 24]
 ## How far things are assumed to continue behind what the camera sees, relative to the spacing of
 ## the samples. Darkens the ground under balls and other overhangs. 0 turns it off.
 @export_range(0.0, 3.0, 0.01) var thickness: float = 1.4
-## Smoothing passes. Each reaches twice as far as the one before, but only where the occluders
+## Smoothing passes. More passes reach further, but only where the occluders
 ## are far enough away: open walls get smooth, contact shadows stay sharp. Fewer is faster.
 @export_range(0, 3, 1) var smoothing_passes: int = 3
 
@@ -375,7 +376,7 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 	var source: RID = b
 	var target: RID = a
 	for i: int in smoothing_passes:
-		_run("smooth", func() -> String: return Shaders.SMOOTH_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, source), _image(4, target)], ao_groups, 4 << i)
+		_run("smooth", func() -> String: return Shaders.SMOOTH_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, source), _image(4, target)], ao_groups, SMOOTH_STEPS[smoothing_passes][i])
 		var swap: RID = source
 		source = target
 		target = swap

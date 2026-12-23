@@ -21,14 +21,15 @@ and leaves transparent objects alone.
 
 | Property | Default | What it does |
 |---|---|---|
-| `quality` | High | 8, 12, 16 or 32 samples per pixel |
+| `quality` | High | 8, 12, 16 or 24 samples per pixel |
 | `half_resolution` | false | Compute a quarter of the pixels |
 | `radius` | 0.85 | Reach in metres |
-| `intensity`, `power` | 1, 1 | 1 and 1 follow ray tracing. Raise `power` for darker, tighter contact shadows |
+| `intensity`, `power` | 1, 1.15 | The defaults are closest to ray tracing. Raise `power` for darker AO |
+| `thickness` | 1.4 | How far things continue behind what the camera sees. Darkens the ground under balls and overhangs; 0 turns it off |
 | `light_affect` | 0 | How much AO also darkens lamps and sun (1 is closer to the XeGTAO add-on's look) |
 | `bounce_albedo` | 0 | Brightens corners between light surfaces |
 | `fade` | 0 | Fades distant occluders out instead of stopping at the radius |
-| `smoothing_passes` | 2 | 1 is a little faster and a little less steady in motion |
+| `smoothing_passes` | 3 | Fewer is a little faster, but leaves soft clouds on open walls |
 
 ## Results
 
@@ -53,14 +54,14 @@ through DiscAO's tile and filter. CORTAO is designed for TAA, so this is not its
 - XeGTAO with its pixel limits lifted (slower, not the default) wins one of the nine, alley 1.
 - **It shimmers more in motion than XeGTAO with history.** Averaging old frames hides shimmer
   and is also what causes ghosting. Without history XeGTAO shimmers almost twice as much as DiscAO.
-- Contact shadows are softer than XeGTAO's, which are darker than ray tracing at the contact.
+- Shadows under objects spread a bit wider than in ray tracing.
 
 **Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, average of three
 views) the AO cost was 194 ms for DiscAO High and 226 ms for XeGTAO High; at half resolution, 84
 and 92 ms. That compares the amount of work, not GPU speed. To measure it on yours:
 
 ```
-godot --path . -s res://compare/compare.gd -- res://demo/demo_room.tscn compare/views_demo.json compare/out/disc 1920 1080 no_ao,xegtao_high,disc_medium,disc_high,disc_high_1pass,disc_high_halfres
+godot --path . -s res://compare/compare.gd -- res://demo/demo_room.tscn compare/views_demo.json compare/out/disc 1920 1080 no_ao,xegtao_high,disc_medium,disc_high,disc_high_2pass,disc_high_halfres
 ```
 
 Subtract `no_ao` from the others in `compare/out/disc/timings.json`.
@@ -69,15 +70,20 @@ Subtract `no_ao` from the others in `compare/out/disc/timings.json`.
 
 1. **Samples are discs** (CORTAO). Every depth sample stands for a small disc of surface. A
    lookup table gives the bits of the 32 rays it blocks, so light passes behind thin things.
-2. **A 4 × 4 tile of 16 fixed patterns** that interlock over direction and distance.
-3. **A 5 × 5 filter with half weights on the border.** Each of the 16 patterns weighs exactly
+2. **Things are solid.** The camera cannot see the underside of a ball on the floor, yet that is
+   what darkens the floor. Where a sample's surface is seen from behind, two more discs continue
+   it away from the camera (`thickness`). VBAO makes the same assumption.
+3. **16 interlocking patterns in a 4 × 4 tile**, turned differently in every tile.
+4. **A 5 × 5 filter with half weights on the border.** Each of the 16 patterns weighs exactly
    the same, so on a surface the pattern cancels out instead of being blurred.
-4. **A second level.** Each 4 × 4 block in an 8 × 8 tile is turned a little, and nine taps four
-   pixels apart average the blocks. The pass is weaker where occluders are close, so contact
-   shadows stay sharp, and stronger at edges where the first filter found few pixels.
-5. **MSAA edges.** An edge pixel gets the average AO of the surfaces its depth samples hit.
+5. **Smoothing guided by occluder distance.** Three passes with taps 12, 5 and 2 pixels away. How
+   far AO is averaged follows from how far away the occluders are, as in Ward's irradiance
+   caching: far on an open wall, hardly at all in a crease or at a contact.
+6. **MSAA edges.** An edge pixel gets the average AO of the surfaces its depth samples hit.
 
-I haven't seen steps 3 to 5 combined with disc occluders elsewhere, but I can't rule it out.
+I haven't seen this combination elsewhere, but I can't rule it out.
+
+![Contact shadows under spheres](../../docs/images/disc_ao_spheres.png)
 
 ## Tested, and not tested
 
@@ -112,6 +118,7 @@ Code read or used:
 Methods:
 
 - Jimenez, Wu, Pesce, Jarabo, *Practical Real-Time Strategies for Accurate Indirect Occlusion*, 2016 (GTAO).
+- Ward, Rubinstein, Clear, *A Ray Tracing Solution for Diffuse Interreflection*, 1988 (irradiance caching).
 - Therrien, Levesque, Gilet, *Screen Space Indirect Lighting with Visibility Bitmask*, 2023 (VBAO).
 - Jin, Ren, Zhang, Li, *Joint Sampling and Grouping Optimization for Blue-Noise Ambient Occlusion
   with Occlusion-Point Reuse* (arXiv 2612.36645). Only its abstract was available to me; nothing here is based on it.

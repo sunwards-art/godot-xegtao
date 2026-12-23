@@ -7,10 +7,10 @@ Open `index.html` in a browser; it needs no server.
 - `node lab/run.mjs --size 960x540 --rays 1024 --motion --images --out lab/out` measures every
   configuration in `configs.json` (needs Playwright). `results.js` is its `results.json`.
 - `node lab/shimmer.mjs '{"a":{"kind":"disc"}}'` splits shimmer into flat areas and edges.
-- `node lab/noise.mjs '{"a":{"kind":"disc"}}'` measures sampling noise alone.
 
 `room` and `cafe` were used to choose constants. `alley` and `garden` were kept for testing, but I
-did see their scores while working, so they are not a strictly blind test.
+did see their scores while working, so they are not a strictly blind test. The contrast (`power`), and the fix
+for shadows under spheres, were then chosen with all four scenes in view.
 
 `generated.js` contains code from XeGTAO (Intel, MIT, `LICENSE-XEGTAO`) and CORTAO (Daniel
 Isheden, MIT, `addons/disc_ao/LICENSE-CORTAO`).
