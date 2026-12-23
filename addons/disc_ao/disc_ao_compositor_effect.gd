@@ -24,6 +24,12 @@ enum Quality { LOW, MEDIUM, HIGH, ULTRA }
 const SAMPLES: Array[int] = [8, 10, 12, 16]
 const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by number of passes
 
+## Multiply the AO into the finished picture (the Mobile path) instead of the ambient light only.
+## Darkens sunlit and self-lit surfaces too, and the fog over them.
+@export var on_final_image: bool = false:
+	set(v):
+		on_final_image = v
+		_set_path(v or RenderingServer.get_current_rendering_method() == "mobile")
 @export var quality: Quality = Quality.HIGH
 ## Compute AO on a quarter of the pixels and bring it back along the surfaces.
 @export var half_resolution: bool = false
@@ -80,13 +86,18 @@ var _mutex := Mutex.new()
 
 func _init() -> void:
 	_mobile = RenderingServer.get_current_rendering_method() == "mobile"
-	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT if _mobile else EFFECT_CALLBACK_TYPE_PRE_OPAQUE
-	access_resolved_color = _mobile
-	access_resolved_depth = not _mobile
-	needs_normal_roughness = not _mobile
+	_set_path(_mobile)
 	_build_fixed_data()
 	if not _mobile:
 		RenderingServer.frame_post_draw.connect(_on_frame_post_draw)
+
+
+func _set_path(on_image: bool) -> void:
+	_mobile = on_image
+	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT if on_image else EFFECT_CALLBACK_TYPE_PRE_OPAQUE
+	access_resolved_color = on_image
+	access_resolved_depth = not on_image
+	needs_normal_roughness = not on_image
 
 
 func _notification(what: int) -> void:
@@ -370,7 +381,7 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 	for m: int in MIPS:
 		mips.add_id(buffers.get_texture_slice(CONTEXT, &"packed", view, m, 1, 1))
 	var pack_ms: bool = _mobile and depth_samples > 1
-	_run("pack_ms" if pack_ms else "pack", Shaders.build_pack_glsl.bind(pack_ms, _mobile),
+	_run("pack_ms" if pack_ms else ("pack_image" if _mobile else "pack"), Shaders.build_pack_glsl.bind(pack_ms, _mobile),
 		[_buffer(0), _texture(1, depth_ms if pack_ms else depth), _image(9, normal) if _mobile else _texture(2, normal), mips],
 		full_groups if _mobile else ao_groups)
 	_run("trace", func() -> String: return Shaders.TRACE_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, _table), _image(4, a)], ao_groups, SAMPLES[quality])

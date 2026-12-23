@@ -21,6 +21,7 @@ and leaves transparent objects alone.
 
 | Property | Default | What it does |
 |---|---|---|
+| `on_final_image` | false | Forward+: multiply the AO into the finished picture instead of ambient light only, as Mobile does. Shows on sunlit and emissive surfaces (baked light in `EMISSION`), but darkens fog and glow too. Normals come from depth |
 | `quality` | High | 8, 10, 12 or 16 samples per pixel |
 | `half_resolution` | false | Compute a quarter of the pixels |
 | `radius` | 0.85 | Reach in metres |
