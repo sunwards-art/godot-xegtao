@@ -59,8 +59,18 @@ through DiscAO's tile and filter. CORTAO is designed for TAA, so this is not its
 - Shadows under objects spread a bit wider than in ray tracing.
 
 **Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, three views, three
-runs) the AO cost was 165 ms for DiscAO High and 169 ms for XeGTAO High: equal, within the noise
-between runs. That compares the amount of work, not GPU speed. To measure it on yours:
+runs, `no_ao` subtracted):
+
+| | AO cost | Error | Texture reads per pixel, about |
+|---|---|---|---|
+| XeGTAO High | 166 ms | 136.7 | 74 |
+| **DiscAO High** | **160 ms** | **74.2** | 82, and up to 24 in a small lookup table |
+| XeGTAO High, half resolution | 71 ms | not measured | |
+| DiscAO High, half resolution | 65 ms | 75.9 | 36 |
+
+This compares the amount of work, not GPU speed. DiscAO High reads more texture data than XeGTAO High, so a
+GPU limited by memory could run it slower. If it does, use half resolution: it does well under half
+the work of XeGTAO High, keeps almost all the quality, and shimmers a little more (9.2). To measure it on your GPU:
 
 ```
 godot --path . -s res://compare/compare.gd -- res://demo/demo_room.tscn compare/views_demo.json compare/out/disc 1920 1080 no_ao,xegtao_high,disc_medium,disc_high,disc_high_2pass,disc_high_halfres
