@@ -21,7 +21,7 @@ const MIPS: int = 6
 const GOLDEN_ANGLE: float = 2.39996322972865332
 
 enum Quality { LOW, MEDIUM, HIGH, ULTRA }
-const SAMPLES: Array[int] = [8, 12, 16, 24]
+const SAMPLES: Array[int] = [8, 10, 12, 16]
 const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by number of passes
 
 @export var quality: Quality = Quality.HIGH
@@ -53,7 +53,7 @@ const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by nu
 @export_group("Advanced")
 ## Largest radius on screen, as a fraction of the screen height.
 @export_range(0.05, 1.0, 0.01) var max_screen_radius: float = 0.4
-@export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.2
+@export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.3
 @export_range(1.0, 16.0, 0.1) var max_slope_compensation: float = 10.0
 @export_range(-1.0, 1.0, 0.01) var backface_threshold: float = 0.5
 @export_range(0.0, 8.0, 0.01) var normal_bias_pixels: float = 1.0
@@ -269,7 +269,9 @@ func _update_params(size: Vector2i, ao_size: Vector2i, scale: int, proj: Project
 		f.append_array([1.0 / near - inv_far, inv_far, 0.0, 0.0])
 	f.append_array([
 		minf(radius, max_r) if ortho else radius, max_r / sqrt(max_r * max_r + 1.0), 1.0 / fx / ao_size.x * normal_bias_pixels, 1.0 - fade,
-		mip_bias, 1.0 / max_slope_compensation, backface_threshold, occluder_size,
+		mip_bias, 1.0 / max_slope_compensation, backface_threshold,
+		# Fewer discs leave more gaps between them. This keeps contacts equally dark at every quality.
+		occluder_size * pow(12.0 / SAMPLES[quality], 0.28),
 		1.2, 0.15, thickness, 0.0,
 		intensity, power, bounce_albedo, 1.0 if debug_ao_only else 0.0,
 	])

@@ -47,8 +47,8 @@ ol{padding-left:22px;margin:0;max-width:75ch}li{margin-bottom:10px}section{borde
 <script>{
 const $ = i => document.getElementById(i), M = {
   xe: ['XeGTAO High', { kind: 'xegtao', accum: 32 }], xe1: ['XeGTAO High, one frame', { kind: 'xegtao' }], co: ['CORTAO, 16 samples, no TAA', { kind: 'cortao', samples: 16, filter: 2 }],
-  vb: ['GT-VBAO, 3 × 8 × 2', { kind: 'disc', vbao: [3, 8], thick: .4 }], d8: ['DiscAO Low', { kind: 'disc', samples: 8 }], d12: ['DiscAO Medium', { kind: 'disc', samples: 12 }], d16: ['DiscAO High', { kind: 'disc' }],
-  dh: ['DiscAO High, half-res', { kind: 'disc', half: true }], d32: ['DiscAO Ultra', { kind: 'disc', samples: 24 }], gt: ['Ray traced', null] };
+  vb: ['GT-VBAO, 3 × 8 × 2', { kind: 'disc', vbao: [3, 8], thick: .4 }], d8: ['DiscAO Low', { kind: 'disc', samples: 8 }], d12: ['DiscAO Medium', { kind: 'disc', samples: 10 }], d16: ['DiscAO High', { kind: 'disc' }],
+  dh: ['DiscAO High, half-res', { kind: 'disc', half: true }], d32: ['DiscAO Ultra', { kind: 'disc', samples: 16 }], gt: ['Ray traced', null] };
 const NAMES = { room: 'Room', cafe: 'Café', alley: 'Alley', garden: 'Garden' };
 const opts = (el, list, v) => { el.innerHTML = list.map(([k, n]) => `<option value="${k}">${n}</option>`).join(''); el.value = v; };
 opts($('ml'), Object.entries(M).map(([k, v]) => [k, v[0]]), 'xe'); opts($('mr'), Object.entries(M).map(([k, v]) => [k, v[0]]), 'd16');

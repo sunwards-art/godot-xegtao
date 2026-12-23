@@ -102,6 +102,12 @@ vec3 dao_decode(uint p) { // visibility, reach, coverage
 	return vec3(uvec3(p >> 16u, p >> 24u, p >> 29u) & uvec3(255u, 31u, 7u)) / vec3(255.0, 31.0, 7.0);
 }
 
+// Visibility and reach as stored. Sums of these are scaled once, by DAO_SCALE.
+#define DAO_SCALE (1.0 / vec2(255.0, 31.0))
+vec2 dao_decode_raw(uint p) {
+	return vec2(uvec2(p >> 16u, p >> 24u) & uvec2(255u, 31u));
+}
+
 // Depth of p minus z, where key belongs to z.
 float dao_depth_offset(uint p, uint key, float z) {
 	float d = float((int(p - key) << 16) >> 16) * dao_pixel_size(1.0) * 0.125;
@@ -138,7 +144,7 @@ uint dao_disc(vec3 h, float spread, int ended) {
 		return 0u;
 	}
 	vec3 cell = vec3(h.xy * inversesqrt(8.0 * h.z + 8.0) + 0.5, sqrt(1.0 - inversesqrt(1.0 + spread)));
-	uint hit = textureLod(u_table, cell, 0.0).r;
+	uint hit = texelFetch(u_table, min(ivec3(cell * vec3(24.0, 24.0, 16.0)), ivec3(23, 23, 15)), 0).r;
 	return ended < 0 ? hit : hit & dao.fade_mask[(ended >> 2) & 3][ended & 3];
 }
 
@@ -159,11 +165,11 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 
 	vec3 right, up;
 	dao_basis(v, right, up);
-	right *= disc_r;
-	up *= disc_r;
-
 	int pat = dao_pattern(px);
 	vec4 block = dao_block(px >> 2);
+	// Turning the axes once is the same as turning every sample.
+	vec3 axis_x = (right * block.x + up * block.y) * disc_r;
+	vec3 axis_y = (up * block.x - right * block.y) * disc_r;
 	vec3 t, b;
 	dao_basis(n, t, b);
 	vec2 turn = dao.ray_turn[pat].xy;
@@ -172,14 +178,16 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 
 	float r2 = r * r;
 	float inv_fade = 16.0 / max(1.0 - dao.radius.w, 1e-3);
+	vec2 inv_unproj = 1.0 / dao.unproj.xy;
+	float size = r * dao.tune.w;
+	bool solids = dao.filt.z > 0.0;
 	uint rays = 0u;
 	float near = 0.0;
 	for (int i = 0; i < DAO_SAMPLES; i++) {
 		vec4 s = dao.disc[pat * 32 + i];
-		vec2 o = vec2(s.x * block.x - s.y * block.y, s.x * block.y + s.y * block.x);
-		vec3 q = p + right * o.x + up * o.y;
-		vec2 suv = ((ortho ? q.xy : q.xy / -q.z) - dao.unproj.zw) / dao.unproj.xy;
-		if (any(lessThan(suv, vec2(0.0))) || any(greaterThanEqual(suv, vec2(1.0)))) {
+		vec3 q = p + axis_x * s.x + axis_y * s.y;
+		vec2 suv = ((ortho ? q.xy : q.xy / -q.z) - dao.unproj.zw) * inv_unproj;
+		if (suv != clamp(suv, vec2(0.0), vec2(0.9999999))) {
 			continue;
 		}
 		uint pk = textureLod(u_packed, suv, max(lod_base + s.w, 0.0)).r;
@@ -193,7 +201,7 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		vec3 dir = d * inv_l;
 		vec3 sn = dao_unpack_normal(pk);
 		float behind = dot(sn, dir); // > 0: this surface is seen from its back
-		float area = r * s.z * dao.tune.w;
+		float area = size * s.z;
 		area *= area;
 		// A surface seen at an angle by the camera is larger than it looks (1 / cosine). Not where it
 		// is seen from behind: that is an outline, and the shadow would become too wide.
@@ -212,7 +220,7 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		// one after a random length; for a mean of L the share still inside after t is exp(-t / L).
 		// Each ray draws its own length, so only that share of them is blocked further back. The disc
 		// there is larger: solids bulge out behind their outline.
-		if (behind > 0.0 && dao.filt.z > 0.0) {
+		if (behind > 0.0 && solids) {
 			vec3 e = d - v * (2.5 * r * s.z);
 			float e2 = dot(e, e);
 			if (dot(e, n) > 0.0 && e2 < r2) {
@@ -256,25 +264,28 @@ vec3 dao_filter(ivec2 px, float z, vec3 n) {
 	float inv_tol = 1.0 / (dao.filt.x * dao_pixel_size(z));
 	uint center = texelFetch(u_noisy, px, 0).r;
 	uint key = center & 0xFFFFu;
-	vec2 sum = dao_decode(center).xy;
+	vec2 sum = dao_decode_raw(center);
 	float w_sum = 1.0;
+	bool ortho = dao.full_res.w > 0.5;
+	float depth_step = dao_pixel_size(1.0) * 0.125;
+	// dao_same_surface with everything that all 24 neighbours share taken out of the loop.
+	plane *= inv_tol;
 	for (int y = -2; y <= 2; y++) {
+		float wy = y == -2 || y == 2 ? 0.5 : 1.0;
 		for (int x = -2; x <= 2; x++) {
 			ivec2 q = px + ivec2(x, y);
-			if ((x == 0 && y == 0) || any(lessThan(q, ivec2(0))) || any(greaterThan(q, hi))) {
-				continue;
-			}
-			uint s = texelFetch(u_noisy, q, 0).r;
-			if (dao_is_sky(s)) {
-				continue;
-			}
-			float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
-			w *= dao_same_surface(ivec2(x, y), dao_depth_offset(s, key, z), z, plane, inv_tol);
-			sum += w * dao_decode(s).xy;
+			ivec2 at = clamp(q, ivec2(0), hi);
+			uint s = texelFetch(u_noisy, at, 0).r;
+			float d = float((int(s - key) << 16) >> 16) * depth_step;
+			float slide = float(x) * plane.x + float(y) * plane.y;
+			d = ortho ? slide + d * plane.z : z * (d * (1.0 + 0.5 * d) * (plane.z + slide) + slide);
+			float w = (x == -2 || x == 2 ? 0.5 * wy : wy) * clamp(1.5 - abs(d), 0.0, 1.0);
+			w = at != q || dao_is_sky(s) || (x == 0 && y == 0) ? 0.0 : w;
+			sum += w * dao_decode_raw(s);
 			w_sum += w;
 		}
 	}
-	return vec3(sum / w_sum, w_sum / 16.0);
+	return vec3(sum * DAO_SCALE / w_sum, w_sum / 16.0);
 }
 
 // Smoothing passes, the widest first so that the finer ones clean up after it. None of the steps is
@@ -297,6 +308,11 @@ vec3 dao_smooth(ivec2 px, float z, vec3 n, int spacing) {
 	}
 	ivec2 hi = ivec2(dao.ao_res.xy) - 1;
 	float inv_tol = 1.0 / (dao.filt.x * px_size);
+	vec3 plane = dao_plane(p, z, n);
+	// Offsets in pixel sizes: one pixel sideways, and one pixel size deeper along the view ray.
+	vec2 side = sign(dao.unproj.xy);
+	vec3 deeper = dao.full_res.w > 0.5 ? vec3(0.0, 0.0, -1.0) : p / z;
+	float inv_px = 1.0 / px_size;
 	vec2 sum = c.xy;
 	float w_sum = 1.0;
 	const ivec2 dirs[4] = ivec2[4](ivec2(1, 0), ivec2(0, 1), ivec2(1, 1), ivec2(1, -1));
@@ -304,20 +320,25 @@ vec3 dao_smooth(ivec2 px, float z, vec3 n, int spacing) {
 		vec2 w = vec2(i < 2 ? 1.0 : 0.5);
 		vec2 v[2];
 		for (int k = 0; k < 2; k++) {
-			ivec2 q = px + dirs[i] * (k == 0 ? spacing : -spacing);
+			ivec2 o = dirs[i] * (k == 0 ? spacing : -spacing);
+			ivec2 q = px + o;
 			v[k] = vec2(0.0);
 			if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, hi))) {
 				w[k] = 0.0;
 				continue;
 			}
 			uint s = texelFetch(u_noisy, q, 0).r;
-			float qz = z + dao_depth_offset(s, key, z);
-			vec3 d = dao_view_pos((vec2(q) + 0.5) * dao.ao_res.zw, qz) - p;
+			float dz = dao_depth_offset(s, key, z);
+			float same = dao_is_sky(s) ? 0.0 : dao_same_surface(o, dz, z, plane, inv_tol);
+			if (same == 0.0) {
+				w[k] = 0.0;
+				continue;
+			}
 			vec3 a = dao_decode(s);
 			v[k] = a.xy;
 			float m = min(a.y, c.y);
-			float far = length(d) / px_size * inv_reach / max(m * m, 1e-3);
-			w[k] *= dao_is_sky(s) ? 0.0 : clamp(1.5 - abs(dot(d, n)) * inv_tol, 0.0, 1.0) * max(clamp(2.0 - far, 0.0, 1.0), spacing > 4 ? 0.0 : lonely);
+			float far = length(vec3(vec2(o) * side, 0.0) + deeper * (dz * inv_px)) * inv_reach / max(m * m, 1e-3);
+			w[k] *= same * max(clamp(2.0 - far, 0.0, 1.0), spacing > 4 ? 0.0 : lonely);
 		}
 		float both = min(w.x, w.y);
 		w = mix(vec2(both), w, max(lonely, 0.5));

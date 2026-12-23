@@ -125,13 +125,13 @@ class Lab {
   }
   // ---------------------------------------------------------------- DiscAO
   daoParams(o, w, h, step) {
-    const cam = this.cam, f = new Float32Array(4 * (8 + 4 + 16 + 512)), u = new Uint32Array(f.buffer), mv = (a, i) => f.set(a, i * 4), N = o.samples ?? 16; const c = DISC_AO.defaults(o);
+    const cam = this.cam, f = new Float32Array(4 * (8 + 4 + 16 + 512)), u = new Uint32Array(f.buffer), mv = (a, i) => f.set(a, i * 4), N = o.samples ?? 12; const c = DISC_AO.defaults(o);
     mv([w, h, 1 / w, 1 / h], 0); mv([cam.w, cam.h, step, 0], 1); mv(cam.unproj, 2); mv([1, 0, 0, 0], 3); const mc = cam.ty * c.maxScreen * 2; mv([o.radius, mc / Math.hypot(mc, 1), cam.tx / w * c.bias, c.fade], 4);
-    mv([c.mipBias, 1 / c.maxSlope, c.backface, c.size], 5); mv([c.tol, c.reachPx, c.thickness, 0], 6); mv([1, c.power, 0, 0], 7);
+    mv([c.mipBias, 1 / c.maxSlope, c.backface, c.size * (12 / N) ** .28], 5); mv([c.tol, c.reachPx, c.thickness, 0], 6); mv([1, c.power, 0, 0], 7);
     u.set(DISC_AO.fadeMasks(), 32); f.set(DISC_AO.turns(o), 48); f.set(DISC_AO.discs(N, c), 112); return f;
   }
   disc(o) {
-    const S = LAB_SRC, cam = this.cam, step = o.half ? 2 : 1, w = Math.floor(cam.w / step), h = Math.floor(cam.h / step), N = o.samples ?? 16; const ubo = { DiscAOParams: this.daoParams(o, w, h, step) };
+    const S = LAB_SRC, cam = this.cam, step = o.half ? 2 : 1, w = Math.floor(cam.w / step), h = Math.floor(cam.h / step), N = o.samples ?? 12; const ubo = { DiscAOParams: this.daoParams(o, w, h, step) };
     const C = '#define DAO_UBO_LAYOUT std140\n' + BITS + S.CORE_PARAMS + S.CORE_COMMON + (o.defs || ''), g = this.tex.get('g');
     const pk = this.packed('da_p', C + '#define DAO_PACK dao_pack\n', ubo, w, h, 6, step), n = this.target('da_n', w, h, 'R32UI'), IN = `uniform usampler2D u_packed; uniform usampler2D u_noisy; uniform sampler2D u_g; layout(location=0) out uvec4 o;\n`;
     const main = (f, x = '') => `void main(){ ivec2 px=ivec2(gl_FragCoord.xy); vec4 g=texelFetch(u_g,px*${step},0); vec3 r=vec3(1); if(g.w>0.) r=${f}(px,g.w,g.xyz${x}); o=uvec4(dao_encode(dao_depth_key(g.w),r),0,0,0); }`;
@@ -144,7 +144,7 @@ class Lab {
   run(m) { return this[m.kind](m); }
 }
 window.DISC_AO = {
-  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 10, backface: .5, size: 1.2, thickness: .6, tol: 1.2, reachPx: .15, skew: 3, power: 1.3, ringMix: 11, angMix: 5, ...o }),
+  defaults: o => ({ maxScreen: .4, bias: 1, fade: 1, mipBias: -4, maxSlope: 10, backface: .5, size: 1.3, thickness: .6, tol: 1.2, reachPx: .15, skew: 3, power: 1.3, ringMix: 11, angMix: 5, ...o }),
   // Rays get different reach: ray j stops counting at the (j-th of 32) step between fade start and radius.
   fadeMasks() { const order = []; for (let j = 0; j < 32; j++) { let r = 0; for (let b = 0; b < 5; b++) if (j & (1 << b)) r |= 16 >> b; order.push(r); } const m = []; for (let k = 0; k < 16; k++) { let v = 0; order.forEach((r, j) => { if ((r + .5) / 32 > (k + .5) / 16) v |= 1 << j; }); m.push(v >>> 0); } return m; },
   turns(o) { const a = []; for (let p = 0; p < 16; p++) { const t = ((p * 5 % 16 + .5) / 16) * 2 * Math.PI; a.push(Math.cos(t), Math.sin(t), 0, 0); } return a; },

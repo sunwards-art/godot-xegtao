@@ -21,7 +21,7 @@ and leaves transparent objects alone.
 
 | Property | Default | What it does |
 |---|---|---|
-| `quality` | High | 8, 12, 16 or 24 samples per pixel |
+| `quality` | High | 8, 10, 12 or 16 samples per pixel |
 | `half_resolution` | false | Compute a quarter of the pixels |
 | `radius` | 0.85 | Reach in metres |
 | `intensity`, `power` | 1, 1.3 | The defaults are closest to ray tracing. Raise `power` for darker AO |
