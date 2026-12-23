@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>DiscAO comparison lab</title>
+<meta name="claude:search" content="An interactive page that compares ambient occlusion methods for Godot live in the browser: DiscAO, XeGTAO, CORTAO and GT-VBAO against ray tracing. Drag to orbit test scenes, move a divider between two methods, view the error, and read measured accuracy and shimmer as bar charts.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15171a);--ink:light-dark(#15171a,#eceef0);--soft:light-dark(#5b6168,#a3aab2);--line:light-dark(#d9dce0,#343940);--bar:light-dark(#a9b0b8,#5d656e);--acc:light-dark(#d4460f,#ff7a3d);--stage:#24282d}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.in{max-width:1240px;margin:auto;padding:28px max(4vw,16px)}
+h1{font-size:clamp(30px,4.4vw,48px);line-height:1.05;margin:0 0 10px;font-weight:700;letter-spacing:-.02em;text-wrap:balance}h2{font-size:26px;line-height:1.15;margin:0 0 8px}h3{font-size:17px;margin:0 0 6px}
+p{max-width:68ch;margin:0 0 14px}.soft{color:var(--soft)}a{color:inherit;text-decoration-color:var(--acc)}
+.stage{background:var(--stage);color:#f1f3f5}.stage .in{padding-block:16px}
+.view{position:relative;touch-action:none;user-select:none;cursor:grab;line-height:0;background:#000}.view canvas{width:100%;height:auto;aspect-ratio:16/9;display:block}
+.view b{position:absolute;top:10px;padding:5px 10px;background:#15171ad9;color:#fff;font:600 14px/1.3 inherit;font-size:14px;line-height:1.3;pointer-events:none;max-width:46%}#nl{left:10px}#nr{right:10px}.view b span{display:block;font-weight:400;font-variant-numeric:tabular-nums}
+#bar{position:absolute;top:0;bottom:0;width:44px;margin-left:-22px;cursor:ew-resize;background:linear-gradient(#fff,#fff) center/2px 100% no-repeat;border:0;padding:0}#bar::after{content:"";position:absolute;left:8px;top:calc(50% - 14px);width:28px;height:28px;border-radius:50%;background:#fff;border:7px solid #d4460f}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 14px;padding-top:14px;align-items:end}.ctl label{display:grid;gap:3px;font-size:14px;flex:1 1 150px}
+select,button.t{font:inherit;min-height:44px;padding:0 12px;background:#353b42;color:#f1f3f5;border:1px solid #59616a;border-radius:4px;width:100%}button.t{width:auto;cursor:pointer}button.t[aria-pressed=true]{background:#f1f3f5;color:#15171a}
+:focus-visible{outline:3px solid #ff7a3d;outline-offset:2px}input[type=range]{accent-color:#ff7a3d;min-height:44px;width:100%}
+#msg{padding-top:10px;font-size:14px;color:#c6ccd2;min-height:32px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:28px 48px}
+.row{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr) 48px;gap:10px;align-items:center;padding:4px 0;font-size:15px}.row i{display:block;height:16px;background:var(--bar);border-radius:0 4px 4px 0}.row.me{font-weight:700}.row.me i{background:var(--acc)}.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:14px;width:100%;font-variant-numeric:tabular-nums}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}tr.me{font-weight:700}
+ol{padding-left:22px;margin:0;max-width:75ch}li{margin-bottom:10px}section{border-top:1px solid var(--line)}
+@media(max-width:480px){.row{grid-template-columns:minmax(0,120px) minmax(0,1fr) 42px}}
+</style></head><body>
+<div class="in" style="padding-bottom:18px"><h1>DiscAO: ambient occlusion from one frame, no ghosting</h1>
+<p class="soft">Two methods run live on your graphics card, on the same scene, using the shader code from the Godot add-ons. Drag the picture to look around and the handle to compare.</p></div>
+<div class="stage"><div class="in">
+<div class="view" id="view"><canvas id="c" width="960" height="540"></canvas><b id="nl"></b><b id="nr"></b><button id="bar" aria-label="Divider: use the left and right arrow keys"></button></div>
+<div class="ctl"><label>Left<select id="ml"></select></label><label>Right<select id="mr"></select></label><label>Scene<select id="sc"></select></label>
+<label>Show<select id="show"><option value="0">Ambient occlusion</option><option value="1">Error</option></select></label>
+<label><span>Radius <span id="rv"></span></span><input type="range" id="rad" min=".2" max="2" step=".05" value=".85"></label><button class="t" id="mv" aria-pressed="false">Move camera</button></div>
+<div id="msg" role="status">Compiling shaders…</div></div></div>
+<main>
+<section><div class="in"><h2>Measured against ray tracing</h2><p id="how"></p>
+<div class="two"><div><h3>Error</h3><p class="soft">How far the picture is from the truth. Lower is better.</p><div id="b1"></div></div><div><h3>Shimmer</h3><p class="soft">How much the AO on a surface changes from one frame to the next while the camera moves. Lower is better.</p><div id="b2"></div></div></div>
+<h3 style="margin-top:26px">Error in every view</h3><div class="scroll"><table id="tab"></table></div>
+<p class="soft" style="margin-top:14px">Room and café were used to choose DiscAO’s constants. Alley and garden were kept for testing. XeGTAO averages 8 frames here, as it does in Godot while moving. XeGTAO limits its radius to 144 pixels at 1080p; “no pixel limits” lifts that. CORTAO uses its own filter but not the TAA it is designed for, so this shows it in a game without TAA, not at its best. GT-VBAO is our own version, using DiscAO’s filter. DiscAO still shimmers more than XeGTAO, which averages old frames; that averaging is also what causes ghosting.</p></div></section>
+<section><div class="in"><h2>How it works</h2><ol>
+<li><strong>Every depth sample becomes a disc.</strong> Instead of searching for a horizon, each sample stands for a small round piece of surface. A table says which of 32 rays that disc blocks. This is the idea behind CORTAO, and it lets light pass behind thin objects.</li>
+<li><strong>Sixteen patterns fit together.</strong> Neighbouring pixels in a 4×4 tile use patterns that interlock over the whole hemisphere, so 16 samples per pixel act like 256.</li>
+<li><strong>The filter matches the tile.</strong> A 5×5 window with half weights on its border counts all 16 patterns equally, so the pattern cancels instead of being blurred.</li>
+<li><strong>A second level cleans up the rest.</strong> Each 4×4 block is turned slightly, and nine more taps average the blocks. Where occluders are close this pass steps back, so contact shadows stay sharp.</li>
+<li><strong>Nothing is remembered.</strong> The pattern never changes and no earlier frame is read, so there is nothing that could ghost.</li></ol><p style="margin-top:18px">DiscAO builds on <a href="https://github.com/theagentd/CORTAO">CORTAO</a> by Daniel Isheden and is compared with Intel’s <a href="https://github.com/GameTechDev/XeGTAO">XeGTAO</a>, both MIT. GT-VBAO combines Therrien et al. 2023 and Jimenez et al. 2016. It has not been timed on a real graphics card yet.</p></div></section></main>
+<script src="scenes.js"></script><script src="generated.js"></script><script src="tracer.js"></script><script src="vbao.js"></script><script src="lab.js"></script><script src="results.js"></script>
+<script>{
+const $ = i => document.getElementById(i), M = {
+  xe: ['XeGTAO High', { kind: 'xegtao', accum: 32 }], xe1: ['XeGTAO High, one frame', { kind: 'xegtao' }], co: ['CORTAO, 16 samples, no TAA', { kind: 'cortao', samples: 16, filter: 2 }],
+  vb: ['GT-VBAO, 3 × 8 × 2', { kind: 'disc', vbao: [3, 8], thick: .4 }], d8: ['DiscAO Low', { kind: 'disc', samples: 8 }], d12: ['DiscAO Medium', { kind: 'disc', samples: 12 }], d16: ['DiscAO High', { kind: 'disc' }],
+  dh: ['DiscAO High, half-res', { kind: 'disc', half: true }], d32: ['DiscAO Ultra', { kind: 'disc', samples: 24 }], gt: ['Ray traced', null] };
+const NAMES = { room: 'Room', cafe: 'Café', alley: 'Alley', garden: 'Garden' };
+const opts = (el, list, v) => { el.innerHTML = list.map(([k, n]) => `<option value="${k}">${n}</option>`).join(''); el.value = v; };
+opts($('ml'), Object.entries(M).map(([k, v]) => [k, v[0]]), 'xe'); opts($('mr'), Object.entries(M).map(([k, v]) => [k, v[0]]), 'd16');
+opts($('sc'), Object.entries(LAB_SCENES).flatMap(([s, v]) => v.cams.map((_, i) => [s + '|' + i, `${NAMES[s]} ${i + 1}`])), 'room|2');
+
+// ---- results
+const R = window.LAB_RESULTS, LABEL = { xegtao_high: 'XeGTAO High', xegtao_ultra: 'XeGTAO Ultra', xegtao_uncapped: 'XeGTAO, no pixel limits', cortao_16: 'CORTAO, no TAA', gtvbao_3x4x2: 'GT-VBAO 3 × 4 × 2', gtvbao_3x8x2: 'GT-VBAO 3 × 8 × 2', disc_low: 'DiscAO Low', disc_medium: 'DiscAO Medium', disc_high: 'DiscAO High', disc_high_half: 'DiscAO High, half-res', disc_ultra: 'DiscAO Ultra' };
+if (R) { const ks = Object.keys(LABEL).filter(k => R.results[k]), ids = Object.keys(R.results[ks[0]]), mean = (k, q) => ids.reduce((a, i) => a + R.results[k][i][q], 0) / ids.length * 1000;
+  const bars = q => { const v = ks.map(k => [k, mean(k, q)]).sort((a, b) => a[1] - b[1]), m = Math.max(...v.map(x => x[1])); return v.map(([k, x]) => `<div class="row${k === 'disc_high' ? ' me' : ''}" title="${LABEL[k]}: ${x.toFixed(1)}"><span>${LABEL[k]}</span><i style="width:${x / m * 100}%"></i><span>${x.toFixed(1)}</span></div>`).join(''); };
+  $('b1').innerHTML = bars('rmse'); $('b2').innerHTML = bars('shimmer');
+  $('how').textContent = `${ids.length} views in 4 scenes, ${R.size.join(' × ')}, ${R.rays} rays per pixel, radius ${R.radius} m, camera moving. Numbers are root-mean-square differences × 1000, where 1000 is black against white.`;
+  $('tab').innerHTML = `<thead><tr><th>Method</th>${ids.map(i => `<th>${NAMES[i.slice(0, -1)]} ${+i.slice(-1) + 1}</th>`).join('')}</tr></thead><tbody>` + ks.map(k => `<tr class="${k === 'disc_high' ? 'me' : ''}"><td>${LABEL[k]}</td>${ids.map(i => `<td>${(R.results[k][i].rmse * 1000).toFixed(1)}</td>`).join('')}</tr>`).join('') + '</tbody>'; }
+
+// ---- live view
+const W = 960, H = 540, RAYS = 512; let lab, cam, base, yaw = 0, pitch = 0, zoom = 1, split = .5, frame = 0, still = 0, rays = 0, moving = false, t0 = 0, st = {}, scored = false, queued = false;
+const DRAW = `uniform sampler2D uL,uR,uT,uG; uniform float uX,uN,uE; uniform vec2 uA; layout(location=0) out vec4 o;
+float ao(sampler2D t,ivec2 p,float a){ vec4 v=texelFetch(t,p,0); return a>1.5?v.x/max(uN,1.):(a>.5?v.a:v.x); }
+void main(){ ivec2 p=ivec2(gl_FragCoord.x,${H}.-gl_FragCoord.y); bool l=gl_FragCoord.x<uX; float v=l?ao(uL,p,uA.x):ao(uR,p,uA.y); if(texelFetch(uG,p,0).w<=0.)v=1.;
+ if(uE>.5){ float e=(v-texelFetch(uT,p,0).x/max(uN,1.))*4.; o=vec4(1.-max(e,0.),1.-abs(e),1.+min(e,0.),1); }else o=vec4(vec3(v),1); }`;
+function view() { const c = base, d = c.p.map((v, i) => v - c.t[i]), r = Math.hypot(...d) * zoom, a = Math.atan2(d[0], d[2]) + yaw + (moving ? Math.sin((performance.now() - t0) / 2200) * .25 : 0), e = Math.max(-.05, Math.min(1.45, Math.asin(d[1] / Math.hypot(...d)) + pitch));
+  return { p: [c.t[0] + Math.sin(a) * Math.cos(e) * r, Math.max(.1, c.t[1] + Math.sin(e) * r), c.t[2] + Math.cos(a) * Math.cos(e) * r], t: c.t, f: c.f }; }
+function method(k, name, radius) { if (k === 'gt') return [lab.tex.get('acc'), 2]; const c = { ...M[k][1] }; if (c.accum && moving) c.accum = 8; const s = st[k] = st[k] || {}; const t = lab.run({ radius, ...c, state: s, frame });
+  const o = lab.target(name, W, H, 'RGBA32F'); lab.pass(`uniform sampler2D u; layout(location=0) out vec4 o; void main(){ o=texelFetch(u,ivec2(gl_FragCoord.xy),0); }`, [o], { u: t }); return [o, c.accum ? 1 : 0]; }
+function reset() { still = 0; rays = 0; scored = false; $('nl').innerHTML = M[$('ml').value][0]; $('nr').innerHTML = M[$('mr').value][0]; ask(); }
+function ask() { if (!queued) { queued = true; requestAnimationFrame(tick); } }
+let A, B;
+function tick() { queued = false; if (!lab) return; const radius = +$('rad').value, l = $('ml').value, r = $('mr').value, gl = lab.gl;
+  try { if (moving) { rays = 0; still = 0; } const first = still === 0; if (first) { cam = lab.camera(view(), W, H); lab.gbuffer(cam); }
+    const acc = lab.target('acc', W, H, 'RGBA32F'), needTruth = !moving || l === 'gt' || r === 'gt' || $('show').value === '1';
+    if (needTruth && rays < RAYS) { if (!rays) lab.pass('layout(location=0) out vec4 o; void main(){o=vec4(0);}', [acc]); gl.getExtension('EXT_float_blend'); lab.pass(LAB_TRACER.COMMON + LAB_TRACER.TRUTH, [acc], { ...lab.tr(cam), uG: lab.tex.get('g'), uRadius: radius, uSoft: 1, uRays: { i: 32 }, uSeed: { i: rays / 32 } }, {}, { blend: true }); rays += 32; }
+    const grows = k => M[k][1] && M[k][1].accum && still < 40; if (first || grows(l) || grows(r)) { A = method(l, '_L', radius); B = l === r ? A : method(r, '_R', radius); frame++; }
+    lab.pass(DRAW, null, { uL: A[0], uR: B[0], uT: acc, uG: lab.tex.get('g'), uX: split * W, uN: Math.max(1, rays / 32), uE: +$('show').value, uA: [A[1], B[1]] }); still++;
+    if (!moving && !scored && rays >= RAYS && still > 41) { scored = true; const g = lab.read(lab.tex.get('g')), read = ([t, a]) => { const d = lab.read(t), f = new Float32Array(W * H); for (let i = 0; i < f.length; i++) f[i] = a === 2 ? d[i * 4] * 32 / rays : d[i * 4 + (a ? 3 : 0)]; return f; }, T = read([acc, 2]);
+      for (const [el, k, t] of [['nl', l, A], ['nr', r, B]]) if (k !== 'gt') { const v = read(t); let s = 0, n = 0; for (let i = 0; i < v.length; i++) if (g[i * 4 + 3] > 0) { s += (v[i] - T[i]) ** 2; n++; } $(el).innerHTML = `${M[k][0]}<span>error ${(Math.sqrt(s / n) * 1000).toFixed(1)}</span>`; } }
+    $('msg').textContent = moving ? 'Camera moving. Watch for trails and flicker.' : scored ? ($('show').value === '1' ? 'Red is too dark, blue is too bright. ' : '') + 'Error is the difference from ray tracing × 1000 in this view. Scroll with Ctrl, or pinch, to zoom.' : 'Ray tracing the reference…'; if (moving || !scored) ask();
+  } catch (e) { $('msg').textContent = 'This view stopped working: ' + String(e.message).split('\n')[0]; } }
+function scene() { const [s, c] = $('sc').value.split('|'); lab.setScene(LAB_SCENES[s].prims); base = LAB_SCENES[s].cams[+c]; yaw = pitch = 0; zoom = 1; st = {}; reset(); }
+const setSplit = v => { split = Math.max(0, Math.min(1, v)); $('bar').style.left = split * 100 + '%'; if (scored) { still = Math.max(still, 42); } ask(); };
+const pts = new Map(); let drag = null;
+$('view').addEventListener('pointerdown', e => { drag = e.target === $('bar') ? 'bar' : 'cam'; $('view').setPointerCapture(e.pointerId); pts.set(e.pointerId, e); });
+$('view').addEventListener('pointermove', e => { if (!pts.has(e.pointerId)) return; const p = pts.get(e.pointerId), b = $('view').getBoundingClientRect(); if (drag === 'bar') setSplit((e.clientX - b.left) / b.width); else if (pts.size === 1) { yaw -= (e.clientX - p.clientX) * .006; pitch += (e.clientY - p.clientY) * .006; reset(); } else { const o = [...pts.entries()].find(([i]) => i !== e.pointerId)[1], d = q => Math.hypot(q.clientX - o.clientX, q.clientY - o.clientY); zoom = Math.max(.3, Math.min(3, zoom * d(p) / Math.max(1, d(e)))); reset(); } pts.set(e.pointerId, e); });
+for (const t of ['pointerup', 'pointercancel']) $('view').addEventListener(t, e => pts.delete(e.pointerId));
+$('view').addEventListener('wheel', e => { if (!e.ctrlKey) return; e.preventDefault(); zoom = Math.max(.3, Math.min(3, zoom * Math.exp(e.deltaY * .004))); reset(); }, { passive: false });
+$('bar').addEventListener('keydown', e => { const d = { ArrowLeft: -.02, ArrowRight: .02 }[e.key]; if (d) { e.preventDefault(); setSplit(split + d); } });
+const label = () => $('rv').textContent = (+$('rad').value).toFixed(2) + ' m'; label();
+$('ml').onchange = $('mr').onchange = $('show').onchange = () => { st = {}; reset(); }; $('sc').onchange = scene; $('rad').oninput = () => { label(); st = {}; reset(); };
+$('mv').onclick = () => { moving = !moving; t0 = performance.now(); $('mv').setAttribute('aria-pressed', moving); $('mv').textContent = moving ? 'Stop camera' : 'Move camera'; reset(); };
+setTimeout(() => { try { lab = new Lab($('c')); setSplit(.5); scene(); } catch (e) { $('msg').textContent = 'The live view needs WebGL 2 with floating-point render targets, which this browser does not offer. The measurements below still apply.'; } }, 30);
+}</script></body></html>

@@ -31,7 +31,7 @@ const MODES: Dictionary = {
 	"disc_medium": {"disc": 1},
 	"disc_high": {"disc": 2},
 	"disc_ultra": {"disc": 3},
-	"disc_high_smooth": {"disc": 2, "smooth": 2},
+	"disc_high_2pass": {"disc": 2, "smooth": 2},
 	"disc_high_halfres": {"disc": 2, "half": true},
 }
 
@@ -131,7 +131,7 @@ func apply_mode(mode_name: String, ao_only: bool = false) -> void:
 	disc.enabled = mode.has("disc")
 	disc.quality = int(mode.get("disc", 2)) as DiscAOCompositorEffect.Quality
 	disc.half_resolution = bool(mode.get("half", false))
-	disc.smoothing_passes = int(mode.get("smooth", 1))
+	disc.smoothing_passes = int(mode.get("smooth", 3))
 	disc.light_affect = float(settings.get("disc_light_affect", 0.0))
 	effect.debug_ao_only = ao_only and mode.has("xegtao")
 	root.debug_draw = Viewport.DEBUG_DRAW_SSAO if (ao_only and (mode.has("ssao") or mode.has("disc"))) else Viewport.DEBUG_DRAW_DISABLED

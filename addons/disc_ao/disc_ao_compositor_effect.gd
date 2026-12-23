@@ -2,7 +2,7 @@
 class_name DiscAOCompositorEffect
 extends CompositorEffect
 
-## DiscAO: ray-traced-looking ambient occlusion from a single frame. No TAA, no history, so
+## DiscAO: ambient occlusion from a single frame, measured against ray tracing. No TAA, no history, so
 ## nothing can ghost. Made for MSAA.
 ##
 ## Forward+: runs before the opaque pass and hands its result to Godot as if it were the
@@ -21,16 +21,17 @@ const MIPS: int = 6
 const GOLDEN_ANGLE: float = 2.39996322972865332
 
 enum Quality { LOW, MEDIUM, HIGH, ULTRA }
-const SAMPLES: Array[int] = [8, 12, 16, 32]
+const SAMPLES: Array[int] = [8, 12, 16, 24]
 
 @export var quality: Quality = Quality.HIGH
 ## Compute AO on a quarter of the pixels and bring it back along the surfaces.
 @export var half_resolution: bool = false
 ## How far away geometry still occludes, in metres.
-@export_range(0.05, 16.0, 0.01, "or_greater") var radius: float = 1.0
+@export_range(0.05, 16.0, 0.01, "or_greater") var radius: float = 0.85
 @export_range(0.0, 2.0, 0.01) var intensity: float = 1.0
-## 1 is physically based. Higher is darker and more contrasty.
-@export_range(0.5, 4.0, 0.01) var power: float = 1.0
+## Contrast. AO from the screen misses hidden occluders and comes out a little light; 1.3 makes
+## up for that and is closest to ray tracing on average. Higher is darker.
+@export_range(0.5, 4.0, 0.01) var power: float = 1.3
 ## How much AO also darkens lamps and sun. 0 is physically right, 1 is the stylised look.
 ## Forward+ only: on Mobile everything is darkened.
 @export_range(0.0, 1.0, 0.01) var light_affect: float = 0.0
@@ -41,8 +42,9 @@ const SAMPLES: Array[int] = [8, 12, 16, 32]
 @export_range(0.0, 1.0, 0.01) var bounce_albedo: float = 0.0
 ## Let distant occluders fade out over the last part of the radius (0: hard limit).
 @export_range(0.0, 1.0, 0.01) var fade: float = 0.0
-## Extra passes that smooth AO coming from far away. Contact shadows stay sharp either way.
-@export_range(0, 2, 1) var smoothing_passes: int = 1
+## Smoothing passes. Each reaches twice as far as the one before, but only where the occluders
+## are far enough away: open walls get smooth, contact shadows stay sharp. Fewer is faster.
+@export_range(0, 3, 1) var smoothing_passes: int = 3
 
 @export_group("Advanced")
 ## Largest radius on screen, as a fraction of the screen height.
@@ -50,7 +52,7 @@ const SAMPLES: Array[int] = [8, 12, 16, 32]
 @export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.12
 @export_range(1.0, 16.0, 0.1) var max_slope_compensation: float = 6.0
 @export_range(-1.0, 1.0, 0.01) var backface_threshold: float = 0.5
-@export_range(0.0, 8.0, 0.01) var normal_bias_pixels: float = 2.0
+@export_range(0.0, 8.0, 0.01) var normal_bias_pixels: float = 1.0
 @export_range(-8.0, 0.0, 0.1) var mip_bias: float = -4.0
 
 ## Shows only the AO (Mobile path; on Forward+ use the viewport's SSAO debug view).
@@ -107,11 +109,6 @@ func _build_fixed_data() -> void:
 				mask |= 1 << ray
 		_fade_data.append(mask)
 	_fixed_data.clear()
-	# The four kinds of 4x4 blocks split the step between two patterns into quarters.
-	for b: int in 4:
-		var turn: float = ((b + 0.5) / 4.0 - 0.5) * TAU / 16.0
-		var rays: float = ((b * 2 + 1) % 4 / 4.0 + (0.125 if b > 1 else -0.125) - 0.5) * TAU / 16.0
-		_fixed_data.append_array([cos(turn), sin(turn), cos(rays), sin(rays)])
 	for p: int in 16:
 		var a: float = (p * 5 % 16 + 0.5) / 16.0 * TAU
 		_fixed_data.append_array([cos(a), sin(a), 0.0, 0.0])
@@ -125,8 +122,8 @@ func _build_disc(n: int) -> void:
 	_disc_data.fill(0.0)
 	for p: int in 16:
 		for i: int in n:
-			var r0: float = float(i) / n
-			var r1: float = float(i + 1) / n
+			var r0: float = pow(float(i) / n, 1.5) # denser near the centre, for contact shadows
+			var r1: float = pow(float(i + 1) / n, 1.5)
 			var r: float = lerpf(r0, r1, ((p * 7 + i * 11) % 16 + 0.75) / 16.0)
 			var a: float = i * GOLDEN_ANGLE + ((p + i * 5) % 16 + 0.5) / 16.0 * TAU
 			var at: int = (p * 32 + i) * 4
@@ -160,15 +157,15 @@ func _shader(key: String, build: Callable, fragment: Callable = Callable()) -> R
 	return rid
 
 
-func _pipeline(key: String, shader: RID, samples: int = 0) -> RID:
-	var id: String = key + str(samples)
+func _pipeline(key: String, shader: RID, constant: int = 0) -> RID:
+	var id: String = key + str(constant)
 	if _pipelines.has(id) or not shader.is_valid():
 		return _pipelines.get(id, RID())
 	var constants: Array[RDPipelineSpecializationConstant] = []
-	if samples > 0:
+	if constant > 0:
 		var c := RDPipelineSpecializationConstant.new()
 		c.constant_id = 0
-		c.value = samples
+		c.value = constant
 		constants.append(c)
 	var rid: RID = _rd.compute_pipeline_create(shader, constants)
 	_pipelines[id] = rid
@@ -202,9 +199,9 @@ func _initialize() -> bool:
 	return not _failed
 
 
-func _run(key: String, build: Callable, uniforms: Array[RDUniform], groups: Vector3i, samples: int = 0) -> void:
+func _run(key: String, build: Callable, uniforms: Array[RDUniform], groups: Vector3i, constant: int = 0) -> void:
 	var shader: RID = _shader(key, build)
-	var pipeline: RID = _pipeline(key, shader, samples)
+	var pipeline: RID = _pipeline(key, shader, constant)
 	if not pipeline.is_valid():
 		return
 	var list: int = _rd.compute_list_begin()
@@ -269,7 +266,7 @@ func _update_params(size: Vector2i, ao_size: Vector2i, scale: int, proj: Project
 	f.append_array([
 		minf(radius, max_r) if ortho else radius, max_r / sqrt(max_r * max_r + 1.0), 1.0 / fx / ao_size.x * normal_bias_pixels, 1.0 - fade,
 		mip_bias, 1.0 / max_slope_compensation, backface_threshold, occluder_size,
-		1.5, 60.0, 0.0, 0.0,
+		1.2, 0.15, 0.0, 0.0,
 		intensity, power, bounce_albedo, 1.0 if debug_ao_only else 0.0,
 	])
 	var bytes: PackedByteArray = f.to_byte_array()
@@ -375,7 +372,7 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 	var source: RID = b
 	var target: RID = a
 	for i: int in smoothing_passes:
-		_run("smooth", func() -> String: return Shaders.SMOOTH_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, source), _image(4, target)], ao_groups)
+		_run("smooth", func() -> String: return Shaders.SMOOTH_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, source), _image(4, target)], ao_groups, 4 << i)
 		var swap: RID = source
 		source = target
 		target = swap

@@ -32,6 +32,15 @@ at half resolution, versus +1 ms for Godot's SSAO on Medium.
   little noisier than the rest of the image while they move.
 * No Compatibility renderer (it has no compositor effects).
 
+## DiscAO: AO from a single frame
+
+The repository also has a second effect, [`addons/disc_ao/`](addons/disc_ao/README.md). It uses no
+history, so it cannot ghost, and it is closer to ray tracing than XeGTAO in all nine test
+views. It shimmers a little more in motion, and it has not been timed on a real GPU yet. Open
+[`lab/index.html`](lab/index.html) to compare them live in a browser.
+
+![XeGTAO High, DiscAO High and ray tracing](docs/images/disc_ao_lab.jpg)
+
 ## Video
 
 [![Watch the comparison video on YouTube](https://img.youtube.com/vi/jFi2SL598IM/maxresdefault.jpg)](https://youtu.be/jFi2SL598IM)
@@ -141,7 +150,7 @@ own AO detail (crevices, interiors) as they move, which the scores here don't sh
 
 ## Demo
 
-Open this project and run it. Keys: **1** no AO, **2** Godot SSAO, **3** XeGTAO,
+Open this project and run it. Keys: **1** no AO, **2** Godot SSAO, **3** XeGTAO, **4** DiscAO,
 **V** AO only, **Q** quality, **H** half resolution. Right-drag to orbit, wheel to zoom.
 
 ## Running the comparison yourself
@@ -174,6 +183,8 @@ cuts them at the first moving frame so they line up, then builds the video.
 
 - Intel's [XeGTAO](https://github.com/GameTechDev/XeGTAO) by Filip Strugar and Steve
   McCalla (MIT), which this is a port of.
+- [CORTAO](https://github.com/theagentd/CORTAO) by Daniel Isheden (MIT): the occluder model DiscAO
+  is built on. DiscAO's full list of sources is in [its README](addons/disc_ao/README.md#sources).
 - GTAO method and the multi-bounce approximation: Jorge Jimenez, Xian-Chun Wu, Angelo
   Pesce and Adrian Jarabo, *Practical Real-Time Strategies for Accurate Indirect
   Occlusion*, SIGGRAPH 2016.

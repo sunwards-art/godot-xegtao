@@ -1,22 +1,24 @@
 extends Node3D
 
-## Demo for the XeGTAO compositor effect.
+## Demo for the DiscAO and XeGTAO compositor effects.
 ##
 ## Keys:
 ##   1  no ambient occlusion
 ##   2  Godot's built-in SSAO
 ##   3  XeGTAO
+##   4  DiscAO
 ##   V  show the AO term only
-##   Q  cycle XeGTAO quality (Low, Medium, High, Ultra)
-##   H  toggle half-resolution XeGTAO
+##   Q  cycle quality (Low, Medium, High, Ultra)
+##   H  toggle half resolution
 ##   Right mouse drag to orbit, mouse wheel to zoom.
 
-enum Mode { NONE, GODOT_SSAO, XEGTAO }
+enum Mode { NONE, GODOT_SSAO, XEGTAO, DISC_AO }
 
-var _mode: int = Mode.XEGTAO
+var _mode: int = Mode.DISC_AO
 var _ao_only: bool = false
 var _env: Environment
 var _effect: XeGTAOCompositorEffect
+var _disc: DiscAOCompositorEffect
 var _camera: Camera3D
 var _label: Label
 var _yaw: float = 0.6
@@ -45,8 +47,9 @@ func _build_environment() -> void:
 	var world_env := WorldEnvironment.new()
 	world_env.environment = _env
 	_effect = XeGTAOCompositorEffect.new()
+	_disc = DiscAOCompositorEffect.new()
 	var compositor := Compositor.new()
-	compositor.compositor_effects = [_effect]
+	compositor.compositor_effects = [_effect, _disc]
 	world_env.compositor = compositor
 	add_child(world_env)
 
@@ -75,14 +78,18 @@ func _build_ui() -> void:
 func _apply_mode() -> void:
 	_env.ssao_enabled = _mode == Mode.GODOT_SSAO
 	_effect.enabled = _mode == Mode.XEGTAO
+	_disc.enabled = _mode == Mode.DISC_AO
+	_disc.debug_ao_only = _ao_only # Mobile renderer
 	_effect.debug_ao_only = _ao_only and _mode == Mode.XEGTAO
-	get_viewport().debug_draw = Viewport.DEBUG_DRAW_SSAO if (_ao_only and _mode == Mode.GODOT_SSAO) else Viewport.DEBUG_DRAW_DISABLED
+	get_viewport().debug_draw = Viewport.DEBUG_DRAW_SSAO if (_ao_only and (_mode == Mode.GODOT_SSAO or _mode == Mode.DISC_AO)) else Viewport.DEBUG_DRAW_DISABLED
 	_effect.reset_accumulation()
-	var names: PackedStringArray = ["No AO", "Godot SSAO", "XeGTAO"]
+	var names: PackedStringArray = ["No AO", "Godot SSAO", "XeGTAO", "DiscAO"]
 	var quality: PackedStringArray = ["Low", "Medium", "High", "Ultra"]
-	var text: String = "[1/2/3] %s" % names[_mode]
+	var text: String = "[1/2/3/4] %s" % names[_mode]
 	if _mode == Mode.XEGTAO:
 		text += "   [Q] %s   [H] half-res %s" % [quality[_effect.quality_level], "on" if _effect.half_res_ao else "off"]
+	elif _mode == Mode.DISC_AO:
+		text += "   [Q] %s   [H] half-res %s" % [quality[_disc.quality], "on" if _disc.half_resolution else "off"]
 	text += "   [V] AO only %s" % ("on" if _ao_only else "off")
 	_label.text = text
 
@@ -96,12 +103,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_mode = Mode.GODOT_SSAO
 			KEY_3:
 				_mode = Mode.XEGTAO
+			KEY_4:
+				_mode = Mode.DISC_AO
 			KEY_V:
 				_ao_only = not _ao_only
 			KEY_Q:
 				_effect.quality_level = (_effect.quality_level + 1) % 4
+				_disc.quality = _effect.quality_level as DiscAOCompositorEffect.Quality
 			KEY_H:
 				_effect.half_res_ao = not _effect.half_res_ao
+				_disc.half_resolution = _effect.half_res_ao
 			_:
 				return
 		_apply_mode()

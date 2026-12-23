@@ -1,0 +1,117 @@
+# DiscAO
+
+Ambient occlusion from a single frame, for Godot 4.7 with MSAA. It needs no TAA and reads no
+earlier frame, so it cannot ghost.
+
+![XeGTAO High, DiscAO High and ray tracing](../../docs/images/disc_ao_lab.jpg)
+
+## Install
+
+Copy `addons/disc_ao/` into your project.
+
+```gdscript
+var compositor := Compositor.new()
+compositor.compositor_effects = [DiscAOCompositorEffect.new()]
+$WorldEnvironment.compositor = compositor
+```
+
+Or add it to **Compositor Effects** in the editor. Leave SSAO **off** in the `Environment`:
+DiscAO uses Godot's SSAO slot, so on Forward+ it darkens ambient light only, comes before fog
+and leaves transparent objects alone.
+
+| Property | Default | What it does |
+|---|---|---|
+| `quality` | High | 8, 12, 16 or 32 samples per pixel |
+| `half_resolution` | false | Compute a quarter of the pixels |
+| `radius` | 0.85 | Reach in metres |
+| `intensity`, `power` | 1, 1 | 1 and 1 follow ray tracing. Raise `power` for darker, tighter contact shadows |
+| `light_affect` | 0 | How much AO also darkens lamps and sun (1 is closer to the XeGTAO add-on's look) |
+| `bounce_albedo` | 0 | Brightens corners between light surfaces |
+| `fade` | 0 | Fades distant occluders out instead of stopping at the radius |
+| `smoothing_passes` | 2 | 1 is a little faster and a little less steady in motion |
+
+## Results
+
+960 × 540, 9 views, moving camera, compared with 1024 rays per pixel. Lower is better.
+
+| | Error | Shimmer |
+|---|---|---|
+| **DiscAO High** | **74.8** | **6.5** |
+| DiscAO High, half resolution | 77.6 | 8.6 |
+| DiscAO Ultra | 72.3 | 5.8 |
+| XeGTAO High, 8 frames averaged | 136.7 | 3.1 |
+| XeGTAO High, single frame | 137.4 | 11.5 |
+| XeGTAO High, 8 frames, pixel limits lifted | 98.2 | 4.6 |
+| GT-VBAO, 3 slices × 8 steps × 2 sides | 89.4 | 5.1 |
+| CORTAO, 16 samples, own filter, no TAA | 102.7 | 46.0 |
+
+Error is the root-mean-square difference from ray tracing × 1000. Shimmer is how much the AO of
+a surface point changes between frames, also × 1000. GT-VBAO here is my own version, run
+through DiscAO's tile and filter. CORTAO is designed for TAA, so this is not its best case.
+
+- DiscAO High beats XeGTAO as shipped in all nine views, in the lab and inside Godot.
+- XeGTAO with its pixel limits lifted (slower, not the default) wins one of the nine, alley 1.
+- **It shimmers more in motion than XeGTAO with history.** Averaging old frames hides shimmer
+  and is also what causes ghosting. Without history XeGTAO shimmers almost twice as much as DiscAO.
+- Contact shadows are softer than XeGTAO's, which are darker than ray tracing at the contact.
+
+**Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, average of three
+views) the AO cost was 194 ms for DiscAO High and 226 ms for XeGTAO High; at half resolution, 84
+and 92 ms. That compares the amount of work, not GPU speed. To measure it on yours:
+
+```
+godot --path . -s res://compare/compare.gd -- res://demo/demo_room.tscn compare/views_demo.json compare/out/disc 1920 1080 no_ao,xegtao_high,disc_medium,disc_high,disc_high_1pass,disc_high_halfres
+```
+
+Subtract `no_ao` from the others in `compare/out/disc/timings.json`.
+
+## How it works
+
+1. **Samples are discs** (CORTAO). Every depth sample stands for a small disc of surface. A
+   lookup table gives the bits of the 32 rays it blocks, so light passes behind thin things.
+2. **A 4 × 4 tile of 16 fixed patterns** that interlock over direction and distance.
+3. **A 5 × 5 filter with half weights on the border.** Each of the 16 patterns weighs exactly
+   the same, so on a surface the pattern cancels out instead of being blurred.
+4. **A second level.** Each 4 × 4 block in an 8 × 8 tile is turned a little, and nine taps four
+   pixels apart average the blocks. The pass is weaker where occluders are close, so contact
+   shadows stay sharp, and stronger at edges where the first filter found few pixels.
+5. **MSAA edges.** An edge pixel gets the average AO of the surfaces its depth samples hit.
+
+I haven't seen steps 3 to 5 combined with disc occluders elsewhere, but I can't rule it out.
+
+## Tested, and not tested
+
+Tested in Godot 4.7.1 on a software Vulkan driver (`compare/disc_ao_test.gd`): both renderers,
+error against ray tracing, no ghosting (the first frame after a camera cut or an object jump is
+identical to a settled one), orthographic cameras up to 3 km away, MSAA 4x edges, half
+resolution, resizing, and switching to Godot's SSAO and back.
+
+**Not tested:** real GPUs, the Bistro or any other textured scene, VR, MSAA 2x and 8x, and
+several viewports at once.
+
+Known limits:
+
+- Like all screen-space AO, it misses occluders that are off screen or hidden.
+- Two viewports that share one `Environment` in the same frame can disturb each other.
+- On Mobile the AO multiplies the final image, so it darkens direct light, fog and transparents.
+- No Compatibility renderer.
+
+## Sources
+
+Code read or used:
+
+- [CORTAO](https://github.com/theagentd/CORTAO), Daniel Isheden, MIT. The occluder model, table
+  and depth packing come from here; see `LICENSE-CORTAO`.
+- [cortao.js](https://github.com/nilo-technologies/cortao.js), Nilo Technologies, MIT. Earlier
+  single-frame CORTAO with a 4 × 4 interleaved pattern.
+- [cortao-ue](https://github.com/Ananta-Studio/cortao-ue), Ananta Studio. Unreal port.
+- [XeGTAO](https://github.com/GameTechDev/XeGTAO), Intel, MIT.
+- [three-gtvbao](https://github.com/norio/three-gtvbao), norio, MIT.
+- [Godot](https://github.com/godotengine/godot), MIT. The Forward+ renderer.
+
+Methods:
+
+- Jimenez, Wu, Pesce, Jarabo, *Practical Real-Time Strategies for Accurate Indirect Occlusion*, 2016 (GTAO).
+- Therrien, Levesque, Gilet, *Screen Space Indirect Lighting with Visibility Bitmask*, 2023 (VBAO).
+- Jin, Ren, Zhang, Li, *Joint Sampling and Grouping Optimization for Blue-Noise Ambient Occlusion
+  with Occlusion-Point Reuse* (arXiv 2612.36645). Only its abstract was available to me; nothing here is based on it.
