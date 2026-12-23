@@ -37,13 +37,13 @@ and leaves transparent objects alone.
 
 | | Error | Shimmer |
 |---|---|---|
-| **DiscAO High** | **74.8** | **6.5** |
-| DiscAO High, half resolution | 77.6 | 8.6 |
-| DiscAO Ultra | 72.3 | 5.8 |
+| **DiscAO High** | **73.5** | **6.0** |
+| DiscAO High, half resolution | 75.1 | 9.0 |
+| DiscAO Ultra | 74.4 | 6.0 |
 | XeGTAO High, 8 frames averaged | 136.7 | 3.1 |
 | XeGTAO High, single frame | 137.4 | 11.5 |
 | XeGTAO High, 8 frames, pixel limits lifted | 98.2 | 4.6 |
-| GT-VBAO, 3 slices × 8 steps × 2 sides | 89.4 | 5.1 |
+| GT-VBAO, 3 slices × 8 steps × 2 sides | 83.4 | 5.1 |
 | CORTAO, 16 samples, own filter, no TAA | 102.7 | 46.0 |
 
 Error is the root-mean-square difference from ray tracing × 1000. Shimmer is how much the AO of
@@ -51,14 +51,16 @@ a surface point changes between frames, also × 1000. GT-VBAO here is my own ver
 through DiscAO's tile and filter. CORTAO is designed for TAA, so this is not its best case.
 
 - DiscAO High beats XeGTAO as shipped in all nine views, in the lab and inside Godot.
-- XeGTAO with its pixel limits lifted (slower, not the default) wins one of the nine, alley 1.
+- It also beats XeGTAO with its pixel limits lifted (slower, not the default) in all nine.
+- My GT-VBAO wins two views, room 1 and, barely, alley 1.
+- Ultra is no better than High here. Its extra samples do not find what is hidden.
 - **It shimmers more in motion than XeGTAO with history.** Averaging old frames hides shimmer
   and is also what causes ghosting. Without history XeGTAO shimmers almost twice as much as DiscAO.
 - Shadows under objects spread a bit wider than in ray tracing.
 
-**Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, average of three
-views) the AO cost was 194 ms for DiscAO High and 226 ms for XeGTAO High; at half resolution, 84
-and 92 ms. That compares the amount of work, not GPU speed. To measure it on yours:
+**Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, three views, two
+runs) the AO cost was 232 ms for DiscAO High and 218 ms for XeGTAO High, so about 6% more. In an
+earlier run half resolution cost about the same in both. That compares the amount of work, not GPU speed. To measure it on yours:
 
 ```
 godot --path . -s res://compare/compare.gd -- res://demo/demo_room.tscn compare/views_demo.json compare/out/disc 1920 1080 no_ao,xegtao_high,disc_medium,disc_high,disc_high_2pass,disc_high_halfres
