@@ -1,0 +1,14 @@
+{
+ "xegtao_high_1f": {"kind": "xegtao"},
+ "xegtao_high": {"kind": "xegtao", "accum": 8, "warm": 10},
+ "xegtao_ultra": {"kind": "xegtao", "quality": 3, "accum": 8, "warm": 10},
+ "xegtao_uncapped": {"kind": "xegtao", "accum": 8, "warm": 10, "minPx": 0, "maxPx": 432},
+ "gtvbao_3x4x2": {"kind": "disc", "vbao": [3, 4], "thick": 0.4},
+ "gtvbao_3x8x2": {"kind": "disc", "vbao": [3, 8], "thick": 0.4},
+ "cortao_16": {"kind": "cortao", "samples": 16, "filter": 2},
+ "disc_low": {"kind": "disc", "samples": 8},
+ "disc_medium": {"kind": "disc", "samples": 10},
+ "disc_high": {"kind": "disc", "samples": 12},
+ "disc_high_half": {"kind": "disc", "samples": 12, "half": true},
+ "disc_ultra": {"kind": "disc", "samples": 16}
+}

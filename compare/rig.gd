@@ -28,12 +28,18 @@ const MODES: Dictionary = {
 	"xegtao_high_moving": {"xegtao": 2, "accum": 1},
 	"xegtao_ultra": {"xegtao": 3, "accum": 32},
 	"xegtao_high_halfres": {"xegtao": 2, "accum": 32, "half": true},
+	"disc_medium": {"disc": 1},
+	"disc_high": {"disc": 2},
+	"disc_ultra": {"disc": 3},
+	"disc_high_2pass": {"disc": 2, "smooth": 2},
+	"disc_high_halfres": {"disc": 2, "half": true},
 }
 
 var root: Window
 var scene: Node
 var env: Environment
 var effect: XeGTAOCompositorEffect
+var disc: DiscAOCompositorEffect
 var camera: Camera3D
 var settings: Dictionary
 
@@ -122,8 +128,13 @@ func apply_mode(mode_name: String, ao_only: bool = false) -> void:
 	effect.quality_level = int(mode.get("xegtao", 2))
 	effect.half_res_ao = bool(mode.get("half", false))
 	effect.max_accum_frames = int(mode.get("accum", 32))
+	disc.enabled = mode.has("disc")
+	disc.quality = int(mode.get("disc", 2)) as DiscAOCompositorEffect.Quality
+	disc.half_resolution = bool(mode.get("half", false))
+	disc.smoothing_passes = int(mode.get("smooth", 3))
+	disc.light_affect = float(settings.get("disc_light_affect", 0.0))
 	effect.debug_ao_only = ao_only and mode.has("xegtao")
-	root.debug_draw = Viewport.DEBUG_DRAW_SSAO if (ao_only and mode.has("ssao")) else Viewport.DEBUG_DRAW_DISABLED
+	root.debug_draw = Viewport.DEBUG_DRAW_SSAO if (ao_only and (mode.has("ssao") or mode.has("disc"))) else Viewport.DEBUG_DRAW_DISABLED
 	_neutral_post(ao_only and mode.has("xegtao"))
 	effect.reset_accumulation()
 	force_native_resolution()
@@ -193,10 +204,13 @@ func _use_scene_rig() -> bool:
 		return false
 	env = world_env.environment
 	effect = XeGTAOCompositorEffect.new()
+	disc = DiscAOCompositorEffect.new()
+	disc.radius = effect.effect_radius
 	if world_env.compositor == null:
 		world_env.compositor = Compositor.new()
 	var effects: Array[CompositorEffect] = world_env.compositor.compositor_effects
 	effects.append(effect)
+	effects.append(disc)
 	world_env.compositor.compositor_effects = effects
 	camera = Camera3D.new()
 	camera.far = 2000.0
@@ -247,8 +261,10 @@ func _build_rig() -> void:
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
 	effect = XeGTAOCompositorEffect.new()
+	disc = DiscAOCompositorEffect.new()
+	disc.radius = effect.effect_radius
 	var compositor := Compositor.new()
-	compositor.compositor_effects = [effect]
+	compositor.compositor_effects = [effect, disc]
 	world_env.compositor = compositor
 	root.add_child(world_env)
 
