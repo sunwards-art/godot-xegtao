@@ -2,8 +2,8 @@
 class_name DiscAOCompositorEffect
 extends CompositorEffect
 
-## DiscAO: ambient occlusion from a single frame, measured against ray tracing. No TAA, no history, so
-## nothing can ghost. Made for MSAA.
+## DiscAO: ambient occlusion measured against ray tracing. Made for MSAA, needs no TAA. Every frame
+## stands on its own; history_frames averages a few of them to calm what still flickers in motion.
 ##
 ## Forward+: runs before the opaque pass and hands its result to Godot as if it were the
 ## built-in SSAO, so it darkens ambient light only (see light_affect), comes before fog and
@@ -17,6 +17,7 @@ const Shaders := preload("res://addons/disc_ao/disc_ao_shaders.gd")
 const CONTEXT: StringName = &"disc_ao"
 const SSAO_CONTEXT: StringName = &"rb_ssao"  # Godot's own names, see ss_effects.h
 const SSAO_FINAL: StringName = &"final"
+const HISTORY: Array[StringName] = [&"history_a", &"history_b"]
 const MIPS: int = 6
 const GOLDEN_ANGLE: float = 2.39996322972865332
 
@@ -55,8 +56,15 @@ const SMOOTH_STEPS: Array[Array] = [[], [3], [7, 3], [12, 5, 2]] # pixels, by nu
 ## Smoothing passes. More passes reach further, but only where the occluders
 ## are far enough away: open walls get smooth, contact shadows stay sharp. Fewer is faster.
 @export_range(0, 3, 1) var smoothing_passes: int = 3
+## Average the AO of up to this many frames, following the camera, so it does not flicker while the
+## camera moves. 0 uses this frame alone: nothing can ghost, but fine noise crawls in motion.
+## Not used in stereo.
+@export_range(0, 16, 1) var history_frames: int = 8
 
 @export_group("Advanced")
+## How far the averaged AO may lie outside this frame's AO around the pixel. Bounds the trails of
+## moving objects; higher is calmer.
+@export_range(0.0, 0.2, 0.005) var history_margin: float = 0.03
 ## Largest radius on screen, as a fraction of the screen height.
 @export_range(0.05, 1.0, 0.01) var max_screen_radius: float = 0.4
 @export_range(0.5, 2.0, 0.01) var occluder_size: float = 1.3
@@ -214,7 +222,7 @@ func _initialize() -> bool:
 	return not _failed
 
 
-func _run(key: String, build: Callable, uniforms: Array[RDUniform], groups: Vector3i, constant: int = 0) -> void:
+func _run(key: String, build: Callable, uniforms: Array[RDUniform], groups: Vector3i, constant: int = 0, push := PackedByteArray()) -> void:
 	var shader: RID = _shader(key, build)
 	var pipeline: RID = _pipeline(key, shader, constant)
 	if not pipeline.is_valid():
@@ -222,6 +230,8 @@ func _run(key: String, build: Callable, uniforms: Array[RDUniform], groups: Vect
 	var list: int = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(list, pipeline)
 	_rd.compute_list_bind_uniform_set(list, UniformSetCacheRD.get_cache(shader, 0, uniforms), 0)
+	if not push.is_empty():
+		_rd.compute_list_set_push_constant(list, push, push.size())
 	_rd.compute_list_dispatch(list, groups.x, groups.y, groups.z)
 	_rd.compute_list_end()
 
@@ -324,12 +334,19 @@ func _render_callback(_type: int, data: RenderData) -> void:
 	buffers.create_texture(CONTEXT, &"packed", RenderingDevice.DATA_FORMAT_R32_UINT, usage, one, ao_size, views, MIPS, true, false)
 	buffers.create_texture(CONTEXT, &"a", RenderingDevice.DATA_FORMAT_R32_UINT, usage, one, ao_size, views, 1, true, false)
 	buffers.create_texture(CONTEXT, &"b", RenderingDevice.DATA_FORMAT_R32_UINT, usage, one, ao_size, views, 1, true, false)
-	if _mobile:
-		buffers.create_texture(CONTEXT, &"normal", RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, usage, one, size, views, 1, true, false)
-	else:
+	buffers.create_texture(CONTEXT, &"normal", RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, usage, one, ao_size, views, 1, true, false)
+	if not _mobile:
 		if not buffers.has_texture(&"forward_clustered", &"normal_roughness"):
 			return
 		buffers.create_texture(SSAO_CONTEXT, SSAO_FINAL, RenderingDevice.DATA_FORMAT_R8_UNORM, usage, one, size, views, 1, true, false)
+
+	if history_frames > 1 and views == 1:
+		if not buffers.has_texture(CONTEXT, HISTORY[0]):
+			buffers.set_meta(CONTEXT, [])
+		for h: StringName in HISTORY:
+			buffers.create_texture(CONTEXT, h, RenderingDevice.DATA_FORMAT_R32G32_UINT, usage, one, ao_size, views, 1, true, false)
+	else:
+		buffers.set_meta(CONTEXT, []) # what is there gets too old to use
 
 	_rd.draw_command_begin_label("DiscAO", Color(0.3, 0.8, 0.6))
 	for view: int in views:
@@ -370,8 +387,7 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 	var packed: RID = buffers.get_texture_slice(CONTEXT, &"packed", view, 0, 1, MIPS)
 	var a: RID = buffers.get_texture_slice(CONTEXT, &"a", view, 0, 1, 1)
 	var b: RID = buffers.get_texture_slice(CONTEXT, &"b", view, 0, 1, 1)
-	var normal: RID = buffers.get_texture_slice(CONTEXT, &"normal", view, 0, 1, 1) if _mobile \
-		else buffers.get_texture_slice(&"forward_clustered", &"normal_roughness", view, 0, 1, 1)
+	var normal: RID = buffers.get_texture_slice(CONTEXT, &"normal", view, 0, 1, 1)
 	var ao_groups := Vector3i((ao_size.x + 7) / 8, (ao_size.y + 7) / 8, 1)
 	var full_groups := Vector3i((size.x + 7) / 8, (size.y + 7) / 8, 1)
 
@@ -381,9 +397,10 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 	for m: int in MIPS:
 		mips.add_id(buffers.get_texture_slice(CONTEXT, &"packed", view, m, 1, 1))
 	var pack_ms: bool = _mobile and depth_samples > 1
-	_run("pack_ms" if pack_ms else ("pack_image" if _mobile else "pack"), Shaders.build_pack_glsl.bind(pack_ms, _mobile),
-		[_buffer(0), _texture(1, depth_ms if pack_ms else depth), _image(9, normal) if _mobile else _texture(2, normal), mips],
-		full_groups if _mobile else ao_groups)
+	var pack_uniforms: Array[RDUniform] = [_buffer(0), _texture(1, depth_ms if pack_ms else depth), mips, _image(9, normal)]
+	if not _mobile:
+		pack_uniforms.append(_texture(2, buffers.get_texture_slice(&"forward_clustered", &"normal_roughness", view, 0, 1, 1)))
+	_run("pack_ms" if pack_ms else ("pack_depth" if _mobile else "pack"), Shaders.build_pack_glsl.bind(pack_ms, not _mobile), pack_uniforms, ao_groups)
 	_run("trace", func() -> String: return Shaders.TRACE_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, _table), _image(4, a)], ao_groups, SAMPLES[quality])
 	_run("filter", func() -> String: return Shaders.FILTER_GLSL, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, a), _image(4, b)], ao_groups)
 	var source: RID = b
@@ -393,6 +410,9 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 		var swap: RID = source
 		source = target
 		target = swap
+	if history_frames > 1 and views == 1:
+		_average(buffers, scene, [_buffer(0), _texture(1, packed), _texture(2, normal), _texture(3, source), _image(4, target)], ao_groups)
+		source = target
 	if _failed:
 		return
 	if not _mobile:
@@ -401,6 +421,30 @@ func _render_view(buffers: RenderSceneBuffersRD, scene: RenderSceneData, view: i
 			[_buffer(0), _texture(2, source), _texture(3, depth_ms), _image(4, final)], full_groups)
 	else:
 		_multiply(buffers.get_color_layer(view, false), [_buffer(0), _texture(2, source), _texture(3, depth_ms)], depth_samples)
+
+
+## The history and the camera it was seen from belong to the viewport, so they are kept there.
+func _average(buffers: RenderSceneBuffersRD, scene: RenderSceneData, uniforms: Array[RDUniform], groups: Vector3i) -> void:
+	var camera: Transform3D = scene.get_cam_transform()
+	var proj: Projection = scene.get_cam_projection()
+	var last: Array = buffers.get_meta(CONTEXT, [])
+	var write: int = 0
+	var move := Transform3D.IDENTITY # view space now -> view space of the previous frame
+	var to_previous := Projection.IDENTITY
+	if not last.is_empty():
+		write = 1 - int(last[0])
+		move = (last[1] as Transform3D).affine_inverse() * camera
+		to_previous = (last[2] as Projection) * Projection(move)
+	var flip: float = signf((last[2] as Projection).y.y) if not last.is_empty() else 1.0
+	var f := PackedFloat32Array()
+	for c: Vector4 in [to_previous.x, to_previous.y, to_previous.z, to_previous.w]:
+		f.append_array([c.x, c.y * flip, c.z, c.w])
+	f.append_array([-move.basis.x.z, -move.basis.y.z, -move.basis.z.z, -move.origin.z,
+		history_frames, history_margin, 0.0 if last.is_empty() else 1.0, 0.0])
+	uniforms.append(_texture(5, buffers.get_texture_slice(CONTEXT, HISTORY[1 - write], 0, 0, 1, 1)))
+	uniforms.append(_image(6, buffers.get_texture_slice(CONTEXT, HISTORY[write], 0, 0, 1, 1)))
+	_run("history", func() -> String: return Shaders.HISTORY_GLSL, uniforms, groups, 0, f.to_byte_array())
+	buffers.set_meta(CONTEXT, [write, camera, proj])
 
 
 func _multiply(color: RID, uniforms: Array[RDUniform], depth_samples: int) -> void:

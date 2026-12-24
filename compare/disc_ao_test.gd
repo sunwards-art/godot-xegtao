@@ -3,6 +3,7 @@ extends SceneTree
 ## Checks DiscAO inside Godot, on the scenes of the WebGL lab:
 ##   truth  the engine's AO against the lab's ray-traced AO (needs the lab's images, see below)
 ##   ghost  after a camera cut and after an object jumps, the very first frame must equal a settled one
+##   trail  with history_frames on, the same and a sliding ball may only differ by the margin
 ##   off    intensity 0 and a disabled effect must leave the picture exactly as it is without AO
 ##   slot   switching between DiscAO and Godot's SSAO must not disturb either
 ##   ortho  moving an orthographic camera back must not change the picture
@@ -79,6 +80,7 @@ func _mode(m: String, ao_only: bool) -> void:
 	disc.enabled = m.begins_with("disc")
 	disc.half_resolution = m.contains("half")
 	disc.intensity = 1.0
+	disc.history_frames = 8 if m.contains("history") else 0
 	xe.enabled = m.begins_with("xegtao")
 	# XeGTAO limits its radius in pixels. Scaled to this window, so it looks as it does at 1080p;
 	# "free" lifts the limits up to DiscAO's own, which is XeGTAO's best case (shown for information, it is not how it ships).
@@ -128,6 +130,13 @@ func _worst(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
 	for i: int in a.size():
 		m = maxf(m, absf(a[i] - b[i]))
 	return m
+
+
+func _share(a: PackedFloat32Array, b: PackedFloat32Array, limit: float) -> float:
+	var n: int = 0
+	for i: int in a.size():
+		n += int(absf(a[i] - b[i]) > limit)
+	return float(n) / a.size()
 
 
 func _check(name: String, ok: bool, detail: String) -> void:
@@ -211,6 +220,42 @@ func _run() -> void:
 			print("info  %-34s first frame after cut off by %.3f, after jump %.3f" % ["xegtao, for comparison", cut, jump])
 		else:
 			_check(m + ": no ghosting", cut == 0.0 and jump == 0.0, "largest difference after cut %.4f, after jump %.4f" % [cut, jump])
+
+	# ---- what history_frames may leave behind
+	_mode("disc_history", true)
+	_look(cams[1])
+	await _frames(20)
+	_look(cams[2])
+	await _frames(1)
+	var got: PackedFloat32Array = _shot()
+	_mode("disc", true)
+	await _frames(2)
+	_check("history: camera cut", _share(got, _shot(), 0.05) < 0.001, "off by > 0.05 in the first frame: %.3f%%" % (_share(got, _shot(), 0.05) * 100.0))
+	var slider: Node3D = world.get_child(world.get_child_count() - 3)
+	var home: float = slider.position.x
+	_mode("disc_history", true)
+	await _frames(12)
+	slider.position.x = home + 0.6
+	await _frames(1)
+	got = _shot()
+	await _frames(12)
+	var late: PackedFloat32Array = _shot()
+	_mode("disc", true)
+	await _frames(2)
+	var alone: PackedFloat32Array = _shot()
+	_check("history: object jumps", _share(got, alone, 0.05) < 0.001 and _worst(late, alone) < 0.02, "off by > 0.05 in the first frame: %.3f%%, worst 12 frames later: %.3f" % [_share(got, alone, 0.05) * 100.0, _worst(late, alone)])
+	_mode("disc_history", true)
+	for i: int in 24:
+		slider.position.x = home + 0.6 - i * 0.025
+		await _frames(1)
+	got = _shot()
+	_mode("disc", true)
+	await _frames(2)
+	alone = _shot()
+	_save(got, "slide_history")
+	_save(alone, "slide_single")
+	_check("history: object slides", _share(got, alone, 0.05) < 0.001, "off by > 0.05: %.3f%%, RMSE x1000 %.1f" % [_share(got, alone, 0.05) * 100.0, _rmse(got, alone) * 1000.0])
+	slider.position.x = home
 
 	# ---- off
 	_mode("none", false)

@@ -150,12 +150,14 @@ uint dao_disc(vec3 h, float spread, int ended) {
 
 // Returns visibility (x) and the harmonic mean distance of what the rays hit, as a fraction of
 // the radius (y): the distance over which AO can change (Ward's irradiance caching).
-vec2 dao_trace(ivec2 px, float z, vec3 n) {
+// n = normal the light is gathered around, g = normal of the surface itself. They differ with
+// normal maps, smooth shading and foliage; only g can tell what lies above the surface.
+vec2 dao_trace(ivec2 px, float z, vec3 n, vec3 g) {
 	vec2 uv = (vec2(px) + 0.5) * dao.ao_res.zw;
 	bool ortho = dao.full_res.w > 0.5;
 	vec3 p = dao_view_pos(uv, z);
 	vec3 v = ortho ? vec3(0.0, 0.0, 1.0) : normalize(-p);
-	p += n * (dao.radius.z * (ortho ? 1.0 : z));
+	p += g * (dao.radius.z * (ortho ? 1.0 : z));
 
 	float r = ortho ? dao.radius.x : min(dao.radius.x, z * dao.radius.y);
 	// Radius of the camera-facing disc that covers the whole sampling sphere on screen.
@@ -194,7 +196,7 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		float sz = dao_unpack_depth_near(pk, z);
 		vec3 d = dao_view_pos(suv, sz) - p;
 		float l2 = dot(d, d);
-		if (pk == 0u || l2 >= r2 || dot(d, n) <= 0.0) {
+		if (pk == 0u || l2 >= r2 || dot(d, g) <= 0.0) {
 			continue;
 		}
 		float inv_l = inversesqrt(l2);
@@ -223,7 +225,7 @@ vec2 dao_trace(ivec2 px, float z, vec3 n) {
 		if (behind > 0.0 && solids) {
 			vec3 e = d - v * (2.5 * r * s.z);
 			float e2 = dot(e, e);
-			if (dot(e, n) > 0.0 && e2 < r2) {
+			if (dot(e, g) > 0.0 && e2 < r2) {
 				float inv_e = inversesqrt(e2);
 				float far = 1.0 / (inv_e * r);
 				int ended = int(16.0 - 16.0 * exp(-2.5 * s.z / dao.filt.z));
@@ -352,18 +354,33 @@ vec3 dao_smooth(ivec2 px, float z, vec3 n, int spacing) {
 
 # ---------------------------------------------------------------- Godot compute passes
 
-const HEADER: String = "#version 450\n#define DAO_UBO_LAYOUT set = 0, binding = 0, std140\n" + CORE_PARAMS + CORE_COMMON
+const HEADER: String = "#version 450\n#define DAO_UBO_LAYOUT set = 0, binding = 0, std140\n" + CORE_PARAMS + CORE_COMMON + OCT
 const GROUP: String = "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
 
-## Reads the centre pixel: exact depth and normal (full-resolution inputs, also in half-res mode).
+## Reads the centre pixel: exact depth, and both normals from the pack pass.
 const CENTER: String = """
 layout(set = 0, binding = 1) uniform usampler2D u_packed;
 layout(set = 0, binding = 2) uniform sampler2D u_normal;
-bool dao_center(ivec2 px, out float z, out vec3 n) {
+bool dao_center(ivec2 px, out float z, out vec3 n, out vec3 g) {
 	z = dao_unpack_depth(texelFetch(u_packed, px, 0).r);
-	n = texelFetch(u_normal, px * int(dao.full_res.z), 0).xyz * 2.0 - 1.0;
-	n = dot(n, n) > 0.01 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+	vec4 e = texelFetch(u_normal, px, 0);
+	n = dao_oct_decode(e.zw);
+	g = dao_oct_decode(e.xy);
 	return z > 0.0;
+}
+"""
+
+const OCT: String = """
+vec2 dao_oct_encode(vec3 n) {
+	n /= abs(n.x) + abs(n.y) + abs(n.z);
+	return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+}
+
+vec3 dao_oct_decode(vec2 e) {
+	vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+	float k = max(-n.z, 0.0);
+	n.xy += vec2(n.x >= 0.0 ? -k : k, n.y >= 0.0 ? -k : k);
+	return normalize(n);
 }
 """
 
@@ -394,15 +411,26 @@ void main() {
 """
 
 
-## Depth + normal -> packed pyramid. Mips keep one real pixel out of four in a rotating
-## pattern; averaging would invent surfaces that are not there.
-## from_msaa / make_normals: the Mobile renderer has no resolved depth and no normal buffer.
-static func build_pack_glsl(from_msaa: bool, make_normals: bool) -> String:
-	var normal_io: String = "layout(rgba8, set = 0, binding = 9) uniform writeonly image2D u_out_normal;" if make_normals \
-		else "layout(set = 0, binding = 2) uniform sampler2D u_normal;"
+## Depth + normal -> packed pyramid, and per AO pixel the geometric normal (xy) and the one to
+## gather light around (zw). Mips keep one real pixel out of four in a rotating pattern; averaging
+## would invent surfaces that are not there.
+##
+## The geometric normal comes from depth. The normal buffer holds shading normals, which on foliage
+## and normal maps have little to do with the surface: taken as geometry they make a surface
+## occlude itself and keep the filter from recognising it, which shows as crawling noise.
+## from_msaa: the Mobile renderer has no resolved depth. shading_normals: Forward+ has that buffer.
+static func build_pack_glsl(from_msaa: bool, shading_normals: bool) -> String:
 	return HEADER + GROUP + "layout(set = 0, binding = 1) uniform %s u_depth;\n" % ("sampler2DMS" if from_msaa else "sampler2D") \
-		+ normal_io + """
+		+ ("layout(set = 0, binding = 2) uniform sampler2D u_shading_normal;\n" if shading_normals else "") + """
 layout(r32ui, set = 0, binding = 3) uniform writeonly uimage2D u_out[6];
+layout(rgba16f, set = 0, binding = 9) uniform writeonly image2D u_out_normal;
+
+// Cosine of how far light may be gathered away from the geometric normal (25 degrees): enough for
+// smooth shading over flat triangles, not enough to look into the surface.
+#define DAO_MAX_TILT 0.906
+// Closer than this (3 degrees) both normals mean the same surface, and the shading normal is the
+// more precise one: far away, depth is coarse compared to a pixel.
+#define DAO_SAME 0.9986
 
 float linear_depth(ivec2 px) {
 	float raw = texelFetch(u_depth, clamp(px, ivec2(0), ivec2(dao.full_res.xy) - 1), 0).r;
@@ -417,43 +445,59 @@ vec3 full_pos(ivec2 px, float z) {
 	return dao_view_pos((vec2(px) + 0.5) / dao.full_res.xy, z);
 }
 
-// The flatter of the two depth slopes along one axis belongs to the pixel's own surface.
-vec3 slope(ivec2 px, ivec2 dir, vec3 p) {
-	float za = linear_depth(px - dir), zb = linear_depth(px + dir);
-	vec3 a = p - full_pos(px - dir, za), b = full_pos(px + dir, zb) - p;
-	return (zb <= 0.0 || (za > 0.0 && abs(a.z) < abs(b.z))) ? a : b;
+// Buffer depth is linear over the screen on any plane, so two pixels in a row on this pixel's own
+// surface point exactly at its depth. Of the two sides, the one that does so better is the surface;
+// merely taking the nearer neighbour goes wrong where leaves cross or are thin.
+float raw_depth(ivec2 px) {
+	return texelFetch(u_depth, clamp(px, ivec2(0), ivec2(dao.full_res.xy) - 1), 0).r;
 }
 
-vec3 view_normal(ivec2 px, float z) {
-""" + ("""	vec3 p = full_pos(px, z);
+vec3 slope(ivec2 px, ivec2 dir, vec3 p) {
+	float c = raw_depth(px), a1 = raw_depth(px - dir), b1 = raw_depth(px + dir);
+	float ea = abs(2.0 * a1 - raw_depth(px - 2 * dir) - c), eb = abs(2.0 * b1 - raw_depth(px + 2 * dir) - c);
+	// On a tie (one flat surface, or a thin one missed by both) the nearer neighbour.
+	ea += 0.1 * abs(a1 - c);
+	eb += 0.1 * abs(b1 - c);
+	bool before = b1 <= 0.0 || (a1 > 0.0 && ea < eb);
+	ivec2 q = before ? px - dir : px + dir;
+	if (dao.full_res.w > 0.5) {
+		// Far from an orthographic camera depths are too coarse to subtract; the buffer is finer.
+		float dz = (before ? c - a1 : b1 - c) * dao.depth_conv.x;
+		return vec3(vec2(dir) / dao.full_res.xy * dao.unproj.xy, -dz);
+	}
+	vec3 o = full_pos(q, linear_depth(q));
+	return before ? p - o : o - p;
+}
+
+vec3 geometric_normal(ivec2 px, float z) {
+	vec3 p = full_pos(px, z);
 	vec3 n = normalize(cross(slope(px, ivec2(0, 1), p), slope(px, ivec2(1, 0), p)));
 	return dot(n, p) > 0.0 && dao.full_res.w < 0.5 ? -n : n;
-""" if make_normals else """	vec3 n = texelFetch(u_normal, px, 0).xyz * 2.0 - 1.0;
-	return dot(n, n) > 0.01 ? normalize(n) : vec3(0.0, 0.0, 1.0);
-""") + """}
+}
 
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	int scale = int(dao.full_res.z);
-""" + ("""	if (any(greaterThanEqual(px, ivec2(dao.full_res.xy)))) {
-		return;
-	}
-	float z = linear_depth(px);
-	vec3 n = z > 0.0 ? view_normal(px, z) : vec3(0.0, 0.0, 1.0);
-	imageStore(u_out_normal, px, vec4(n * 0.5 + 0.5, 0.0));
-	if (px % scale != ivec2(0)) {
-		return;
-	}
-	px /= scale;
 	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
 		return;
 	}
-""" if make_normals else """	if (any(greaterThanEqual(px, ivec2(dao.ao_res.xy)))) {
-		return;
+	ivec2 full = px * int(dao.full_res.z);
+	float z = linear_depth(full);
+	vec3 g = z > 0.0 ? geometric_normal(full, z) : vec3(0.0, 0.0, 1.0);
+	vec3 n = g;
+""" + ("""	vec3 s = texelFetch(u_shading_normal, full, 0).xyz * 2.0 - 1.0;
+	if (z > 0.0 && dot(s, s) > 0.01) {
+		n = normalize(s);
+		float c = dot(n, g);
+		if (c > DAO_SAME) {
+			g = n;
+		} else if (c < DAO_MAX_TILT) {
+			vec3 side = n - c * g;
+			n = g * DAO_MAX_TILT + side * sqrt((1.0 - DAO_MAX_TILT * DAO_MAX_TILT) / max(dot(side, side), 1e-6));
+			n = normalize(n);
+		}
 	}
-	float z = linear_depth(px * scale);
-	vec3 n = z > 0.0 ? view_normal(px * scale, z) : vec3(0.0, 0.0, 1.0);
-""") + """	uint data = z > 0.0 ? dao_pack(z, n) : 0u;
+""" if shading_normals else "") + """	imageStore(u_out_normal, px, vec4(dao_oct_encode(g), dao_oct_encode(n)));
+	uint data = z > 0.0 ? dao_pack(z, g) : 0u;
 	imageStore(u_out[0], px, uvec4(data, 0u, 0u, 0u));
 	for (int mip = 1; mip < 6; mip++) {
 		ivec2 next = px >> 1;
@@ -485,8 +529,8 @@ void main() {
 		return;
 	}
 	float z;
-	vec3 n;
-	vec2 r = dao_center(px, z, n) ? dao_trace(px, z, n) : vec2(1.0);
+	vec3 n, g;
+	vec2 r = dao_center(px, z, n, g) ? dao_trace(px, z, n, g) : vec2(1.0);
 	imageStore(u_out, px, uvec4(dao_encode(dao_depth_key(z), vec3(r, 1.0)), 0u, 0u, 0u));
 }
 """
@@ -502,8 +546,8 @@ void main() {
 		return;
 	}
 	float z;
-	vec3 n;
-	vec3 r = dao_center(px, z, n) ? dao_filter(px, z, n) : vec3(1.0);
+	vec3 n, g;
+	vec3 r = dao_center(px, z, n, g) ? dao_filter(px, z, g) : vec3(1.0);
 	imageStore(u_out, px, uvec4(dao_encode(texelFetch(u_noisy, px, 0).r & 0xFFFFu, r), 0u, 0u, 0u));
 }
 """
@@ -520,9 +564,92 @@ void main() {
 		return;
 	}
 	float z;
-	vec3 n;
-	vec3 r = dao_center(px, z, n) ? dao_smooth(px, z, n, DAO_SPACING) : vec3(1.0);
+	vec3 n, g;
+	vec3 r = dao_center(px, z, n, g) ? dao_smooth(px, z, g, DAO_SPACING) : vec3(1.0);
 	imageStore(u_out, px, uvec4(dao_encode(texelFetch(u_noisy, px, 0).r & 0xFFFFu, r), 0u, 0u, 0u));
+}
+"""
+
+
+## Optional: averages with earlier frames (history_frames). Every point is looked up where the camera
+## saw it last frame, and dropped if another surface was there. Moving things have no motion
+## vectors this early in the frame, so the history may differ from this frame's AO around the
+## pixel by a small margin only: that bounds any trail, whatever moved.
+const HISTORY_GLSL: String = HEADER + GROUP + CENTER + """
+layout(set = 0, binding = 3) uniform usampler2D u_noisy;
+layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D u_out;
+layout(set = 0, binding = 5) uniform usampler2D u_history;                // x = depth, y = AO and number of frames
+layout(rg32ui, set = 0, binding = 6) uniform writeonly uimage2D u_history_out;
+layout(push_constant, std430) uniform Push {
+	mat4 to_previous; // view space now -> clip space of the previous frame, y up
+	vec4 depth_row;   // view space now -> distance from the previous camera
+	vec4 tune;        // x = most frames to average, y = margin, z = there is a history (0/1)
+} push;
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = ivec2(dao.ao_res.xy);
+	if (any(greaterThanEqual(px, size))) {
+		return;
+	}
+	uint center = texelFetch(u_noisy, px, 0).r;
+	float z;
+	vec3 n, g;
+	if (!dao_center(px, z, n, g)) {
+		imageStore(u_out, px, uvec4(center, 0u, 0u, 0u));
+		imageStore(u_history_out, px, uvec4(0u));
+		return;
+	}
+	vec3 a = dao_decode(center);
+	float ao = a.x;
+	float frames = 1.0;
+	vec4 p = vec4(dao_view_pos((vec2(px) + 0.5) * dao.ao_res.zw, z), 1.0);
+	vec4 clip = push.to_previous * p;
+	if (push.tune.z > 0.5 && clip.w > 1e-6) {
+		float was_z = dot(push.depth_row, p);
+		vec2 at = (0.5 + vec2(0.5, -0.5) * clip.xy / clip.w) * dao.ao_res.xy - 0.5;
+		// How much the depth of this surface changes over a pixel and a half.
+		vec3 v = dao.full_res.w > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-p.xyz);
+		float tol = 1.5 * dao_pixel_size(z) / max(dot(g, v), 0.05) + 1e-3 * dao_pixel_size(1.0) * z;
+		ivec2 base = ivec2(floor(at));
+		vec2 f = at - vec2(base);
+		vec2 sum = vec2(0.0);
+		float w_sum = 0.0;
+		for (int i = 0; i < 4; i++) {
+			ivec2 o = ivec2(i & 1, i >> 1);
+			ivec2 q = base + o;
+			if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
+				continue;
+			}
+			uvec2 h = texelFetch(u_history, q, 0).xy;
+			if (h.x == 0u || abs(uintBitsToFloat(h.x) - was_z) > tol) {
+				continue;
+			}
+			vec2 k = mix(1.0 - f, f, vec2(o));
+			sum += k.x * k.y * unpackHalf2x16(h.y);
+			w_sum += k.x * k.y;
+		}
+		if (w_sum > 0.01) {
+			vec2 was = sum / w_sum;
+			float lo = ao, hi = ao;
+			for (int i = 0; i < 9; i++) {
+				uint s = texelFetch(u_noisy, clamp(px + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), size - 1), 0).r;
+				if (!dao_is_sky(s) && abs(dao_depth_offset(s, center & 0xFFFFu, z)) < tol) {
+					float b = dao_decode(s).x;
+					lo = min(lo, b);
+					hi = max(hi, b);
+				}
+			}
+			// Next to edges the AO around the pixel spans a wide range that says little about this one.
+			vec2 range = ao + 0.25 * (vec2(lo, hi) - ao) + vec2(-push.tune.y, push.tune.y);
+			float kept = clamp(was.x, range.x, range.y);
+			// Outside: the AO really changed here. Forget the past within a few frames.
+			frames = min(kept == was.x ? was.y + 1.0 : 2.0, push.tune.x);
+			ao = mix(kept, ao, 1.0 / frames);
+		}
+	}
+	imageStore(u_out, px, uvec4(dao_encode(center & 0xFFFFu, vec3(ao, a.yz)), 0u, 0u, 0u));
+	imageStore(u_history_out, px, uvec4(floatBitsToUint(z), packHalf2x16(vec2(ao, frames)), 0u, 0u));
 }
 """
 

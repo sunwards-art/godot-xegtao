@@ -1,6 +1,7 @@
 # DiscAO
 
-Ambient occlusion from a single frame, for Godot 4.7 with MSAA. It needs no TAA and reads no
+Ambient occlusion for Godot 4.7 with MSAA. It needs no TAA. Every frame is good on its own, and a
+short, bounded history keeps it calm while the camera moves. With `history_frames` = 0 it reads no
 earlier frame, so it cannot ghost.
 
 ![XeGTAO High, DiscAO High and ray tracing](../../docs/images/disc_ao_lab.jpg)
@@ -31,8 +32,12 @@ and leaves transparent objects alone.
 | `bounce_albedo` | 0 | Brightens corners between light surfaces |
 | `fade` | 0 | Fades distant occluders out instead of stopping at the radius |
 | `smoothing_passes` | 3 | Fewer is a little faster, but leaves soft clouds on open walls |
+| `history_frames` | 8 | Average up to this many frames, following the camera. 0 uses this frame alone |
+| `history_margin` | 0.03 | How far that average may lie outside this frame's AO around the pixel. Bounds trails |
 
 ## Results
+
+This table is DiscAO without history (`history_frames` = 0). For the default see Foliage below.
 
 960 × 540, 9 views, moving camera, compared with 1024 rays per pixel. Lower is better.
 
@@ -55,11 +60,28 @@ through DiscAO's tile and filter. CORTAO is designed for TAA, so this is not its
 - It also beats XeGTAO with its pixel limits lifted (slower, not the default) in all nine.
 - My GT-VBAO wins two views, room 1 and, barely, alley 1.
 - Ultra is barely better than High. Extra samples do not find what is hidden.
-- **It shimmers more in motion than XeGTAO with history.** Averaging old frames hides shimmer
+- **Without its own history it shimmers more in motion than XeGTAO with history.** Averaging old frames hides shimmer
   and is also what causes ghosting. Without history XeGTAO shimmers almost twice as much as DiscAO.
 - Shadows under objects spread a bit wider than in ray tracing.
 
-**Cost.** Not measured on a real GPU yet. On a software renderer (1280 × 720, three views, three
+### Foliage
+
+Thin two-sided leaves, moving camera, MSAA 4x, 960 × 540 inside Godot (`compare/foliage_flicker.gd`).
+Bent normals point away from the plant instead of along the leaf, as is common for soft foliage shading.
+Flicker is the mean change of a surface point per frame × 1000 inside triangles; jumps are points that
+change by more than 0.1.
+
+| Bent normals | Flicker | Jumps | Error |
+|---|---|---|---|
+| DiscAO before (shading normals taken as geometry) | 11.7 | 1.73% | 298 |
+| DiscAO, `history_frames` = 0 | 5.7 | 0.26% | 183 |
+| **DiscAO, default** | **1.5** | **0.14%** | **183** |
+| DiscAO, default, half resolution | 2.8 | 0.35% | 183 |
+| XeGTAO High | 3.1 | 0.62% | 305 |
+
+**Cost.** Not measured on a real GPU yet. The numbers below are from before the history and the
+geometric normals, which together added about a quarter to DiscAO High on a software renderer
+(640 × 360, one view: 49 to 60 ms). On a software renderer (1280 × 720, three views, three
 runs, `no_ao` subtracted):
 
 | | AO cost | Error | Texture reads per pixel, about |
@@ -94,7 +116,13 @@ Subtract `no_ao` from the others in `compare/out/disc/timings.json`.
 5. **Smoothing guided by occluder distance.** Three passes with taps 12, 5 and 2 pixels away. How
    far AO is averaged follows from how far away the occluders are, as in Ward's irradiance
    caching: far on an open wall, hardly at all in a crease or at a contact.
-6. **MSAA edges.** An edge pixel gets the average AO of the surfaces its depth samples hit.
+6. **Geometry from depth.** What lies above a surface, and which pixels share it, is decided by a
+   normal rebuilt from depth. The shading normal only tilts the directions light is gathered from,
+   by up to 25 degrees. Otherwise foliage and normal maps shade themselves and escape the filter.
+7. **A bounded history.** Points are looked up where the camera saw them last frame and dropped if
+   another surface was there. The average is held close to this frame's AO, and forgotten within a
+   few frames where that limit is hit.
+8. **MSAA edges.** An edge pixel gets the average AO of the surfaces its depth samples hit.
 
 I haven't seen this combination elsewhere, but I can't rule it out.
 
@@ -103,8 +131,8 @@ I haven't seen this combination elsewhere, but I can't rule it out.
 ## Tested, and not tested
 
 Tested in Godot 4.7.1 on a software Vulkan driver (`compare/disc_ao_test.gd`): both renderers,
-error against ray tracing, no ghosting (the first frame after a camera cut or an object jump is
-identical to a settled one), orthographic cameras up to 3 km away, MSAA 4x edges, half
+error against ray tracing, no ghosting (without history the first frame after a camera cut or an object jump is
+identical to a settled one; with it, at most 0.001% of pixels are off by more than 0.05), orthographic cameras up to 3 km away, MSAA 4x edges, half
 resolution, resizing, and switching to Godot's SSAO and back.
 
 **Not tested:** real GPUs, the Bistro or any other textured scene, VR, MSAA 2x and 8x, and
@@ -114,6 +142,8 @@ Known limits:
 
 - Like all screen-space AO, it misses occluders that are off screen or hidden.
 - Two viewports that share one `Environment` in the same frame can disturb each other.
+- Moving objects have no motion vectors before the opaque pass, so they rely on the history's limit
+  alone and are a little noisier. Stereo views use no history.
 - On Mobile the AO multiplies the final image, so it darkens direct light, fog and transparents.
 - No Compatibility renderer.
 

@@ -4,7 +4,7 @@ window.LAB_VBAO = `
 uniform float u_thick;
 float vb_cdf(float h,float n){ return (cos(n)+2.*h*sin(n)-cos(2.*h-n))*.25; } // GTAO inner integral from 0 to h, h>=0
 float vb_measure(float t,float n){ return t>=0.?vb_cdf(t,n):-vb_cdf(-t,-n); }
-vec2 dao_trace(ivec2 px,float z,vec3 n){
+vec2 dao_trace(ivec2 px,float z,vec3 n,vec3 g){
   vec2 uv=(vec2(px)+.5)*dao.ao_res.zw; vec3 p=dao_view_pos(uv,z); vec3 v=normalize(-p); p+=n*(dao.radius.z*z);
   float r=min(dao.radius.x,z*dao.radius.y), pr=r/dao_pixel_size(z); int pat=dao_pattern(px); float a0=(float(pat)+.5)/16., j=fract(float(pat*7)/16.+1./32.); float vis=0.;
   for(int s=0;s<VB_SLICES;s++){ float phi=(float(s)+a0)*3.14159265/float(VB_SLICES); vec2 dir=vec2(cos(phi),sin(phi)); vec3 dv=vec3(dir.x,-dir.y,0);

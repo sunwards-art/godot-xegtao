@@ -32,11 +32,12 @@ at half resolution, versus +1 ms for Godot's SSAO on Medium.
   little noisier than the rest of the image while they move.
 * No Compatibility renderer (it has no compositor effects).
 
-## DiscAO: AO from a single frame
+## DiscAO
 
-The repository also has a second effect, [`addons/disc_ao/`](addons/disc_ao/README.md). It uses no
-history, so it cannot ghost, and it is closer to ray tracing than XeGTAO in all nine test
-views. It shimmers a little more in motion, and it has not been timed on a real GPU yet. Open
+The repository also has a second effect, [`addons/disc_ao/`](addons/disc_ao/README.md). It is closer
+to ray tracing than XeGTAO in all nine test views. A short, bounded history keeps it calm in motion;
+turn that off and it works from a single frame and cannot ghost. It has not been timed on a real GPU
+yet. Open
 [`lab/index.html`](lab/index.html) to compare them live in a browser.
 
 ![XeGTAO High, DiscAO High and ray tracing](docs/images/disc_ao_lab.jpg)
